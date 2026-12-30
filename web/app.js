@@ -377,7 +377,7 @@ async function connections() {
       h('td', {}, c.demo ? 'none' : h('span.mono', {}, `${c.address}:${c.port}`)), h('td', {}, h('span.mono.small', {}, c.fingerprint.length > 60 ? c.fingerprint.slice(0, 29) + '…' : c.fingerprint)),
       h('td', {}, c.error ? h('.stack.tight', {}, h('span', {}, h('span.badge.bad', {}, 'Error')), h('span.small', {}, c.error)) : h('span.badge.good', {}, 'Connected')),
       h('td', {}, h('.row', {}, button('Refresh', 'mini', async () => { await api(`connections/${c.id}/refresh_now`, {}); go(); }),
-        adm && !c.demo && [(!c.ops || c.has_password) && button(c.ops ? 'Change the password' : 'Prepare access', 'mini', () => prepareServer(c)), button('Remove', 'mini.danger', async () => removeServer(c))])))))),
+        adm && !c.demo && [(!c.ops || c.has_password) && button(c.ops ? `Change the ${c.credential}` : 'Prepare access', 'mini', () => prepareServer(c)), button('Remove', 'mini.danger', async () => removeServer(c))])))))),
     adm && h('.sheet.stack', {}, h('h2', {}, 'Demonstration'), h('p', {}, 'Three ESXi hosts and one Proxmox simulated in a local folder. It uses the real migrator against fake servers, so you can see a successful migration, one that goes back and one that is rejected. The times and the VMs are made up.'),
       h('.row', {}, demo ? [button('Restart the demonstration', '', () => enableDemo(true)), button('Remove the demonstration', '', () => enableDemo(false))] : button('Turn on the demonstration', '', () => enableDemo(true))))];
 }
@@ -411,7 +411,7 @@ const sshOff = (x, i, follow) => h('.stack', {}, h('p', {}, h('b', {}, `${x.addr
   h('p.muted.small', {}, `The free edition may not allow it. In that case, ${i.step[0].toLowerCase()}${i.step.slice(1)}`),
   h('.row', {}, button('I have enabled it', '', () => follow())));
 
-const access = (g, user) => [field('User', 'user', { required: true, value: user || g.user, autocomplete: 'off', spellcheck: false }, g.user_help || null), g.transport === 'tls' && field('Password', 'secret_value', { type: 'password', required: true, autocomplete: 'off' }, 'It is stored encrypted and not shown again.')].filter(Boolean);
+const access = (g, user) => [field(g.user_label || 'User', 'user', { required: true, value: user || g.user, autocomplete: 'off', spellcheck: false }, g.user_help || null), g.transport === 'tls' && field(g.secret_label || 'Password', 'secret_value', { type: 'password', required: true, autocomplete: 'off' }, 'It is stored encrypted and not shown again.')].filter(Boolean);
 /** place: { datacenter_id } or { cluster_id } where to leave it in the tree. */
 function addServer(spot) {
   const zone = h('div'), d = dialog('Add server', zone);
@@ -421,7 +421,7 @@ function addServer(spot) {
   /** The platforms that the panel describes by itself: what to do on the server, and with which user it gets in. */
   const other = (type, g, was = {}) => {
     place(zone, h('.stack', {}, kinds(type), h('p', {}, g.intro), g.command && h('pre.order', {}, g.command), h('ul.tight.muted.small', {}, g.notes.map(n => h('li', {}, n))),
-      makeForm([field('Name', 'name', { required: true, maxLength: 60, value: was.name || '', placeholder: `${g.name.split(' ')[0]} 1` }),
+      makeForm([field('Name', 'name', { required: true, maxLength: 60, value: was.name || '', placeholder: `${g.name.split(/[ ,]/)[0]} 1` }),
         h('.two', {}, field('Network name or IP', 'address', { required: true, value: was.address || '', placeholder: '192.168.1.10', autocomplete: 'off' }), field('Port', 'port', { type: 'number', required: true, value: was.port || g.port })),
         ...access(g, was.user)], 'Continue', x => identify({ ...x, type }), cancel())));
     zone.querySelector('input').focus();
@@ -456,7 +456,7 @@ function addServer(spot) {
 /** Installs the key or the token again on a server already in the list. */
 async function prepareServer(c) {
   if (c.ops) {
-    const g = (await api('platforms'))[c.type], d = dialog(`Access to ${c.name}`, h('p', {}, 'If you have changed the password or the user on the server, enter them here. They are checked before they are saved.'),
+    const g = (await api('platforms'))[c.type], d = dialog(`Access to ${c.name}`, h('p', {}, `If the ${c.credential} or the user has changed on the server, enter the new one here. It is checked before it is saved.`),
       makeForm(access(g, c.user), 'Check and save', async x => { const { done } = await api(`connections/${c.id}/prepare`, x); d.close(); notice(done.join(' ')); go(); }, cancel()));
     return;
   }

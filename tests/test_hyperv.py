@@ -129,7 +129,7 @@ def test_snapshots(admin, hv, cid):
     p = pl.vm(admin, cid, "no tools")["path"]
     odd = "it's $(x) \"q\" ñ; %s"
     assert "standard checkpoint" in " ".join(pl.done(admin, cid, "snap_create", path=p, name=odd)["warnings"])
-    assert "does not keep a description" in " ".join(pl.done(admin, cid, "snap_create", path=p, name="second", description="x")["warnings"])
+    assert "do not have a description" in " ".join(pl.done(admin, cid, "snap_create", path=p, name="second", description="x")["warnings"])
     s = pl.look(admin, cid, p)["snapshots"]
     assert [(x["name"], x["memory"], x["level"], x["current"], x["when_text"]) for x in s] == [(odd, True, 0, False, 1798624800), ("second", True, 1, True, 1798624800)]
     assert "already a snapshot" in pl.refused(admin, cid, "snap_create", path=p, name=odd)

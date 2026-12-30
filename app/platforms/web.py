@@ -69,3 +69,23 @@ class Line:
     def close(self):
         if self.k:
             self.k.close()
+
+
+def follow(look, limit, late, every=1):
+    """Repeats look until it says something other than None, which is returned. What was ordered is already under way, so not being able to look is not a failure."""
+    until = time.time() + limit
+    while True:
+        try:
+            r = look()
+        except Refused as e:
+            if e.status not in (429, 500, 502, 503, 504):
+                raise NoAnswer(f"It was started, but it is not known how it ended: {e}")
+            r = None
+        except ConnectionFailure as e:
+            raise NoAnswer(f"It was started, but it is not known how it ended: {e}")
+        if r is not None:
+            return r
+        if time.time() > until:
+            raise NoAnswer(late)
+        time.sleep(every)
+        every = min(every * 1.3, 5)

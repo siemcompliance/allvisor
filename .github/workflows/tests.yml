@@ -25,6 +25,11 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y slapd ldap-utils openssh-server && sudo systemctl disable --now slapd ssh.socket ssh.service || true
       # A real libvirt for the KVM tests
       - run: sudo apt-get install -y libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-utils ovmf && sudo systemctl start virtlogd libvirtd
+      # The simulator of vCenter, from VMware's govmomi project
+      - run: |
+          curl -fsSLo /tmp/vcsim.tgz https://github.com/vmware/govmomi/releases/download/v0.56.2/vcsim_Linux_x86_64.tar.gz
+          echo "4c79fd49d94ffdb7a9095350ff71f38e77e90036bd0bc26b50362219ac88fd13  /tmp/vcsim.tgz" | sha256sum -c
+          sudo tar xzf /tmp/vcsim.tgz -C /usr/local/bin vcsim
       - run: |
           python -m pip install --only-binary=:all: -r requirements.txt pytest httpx
       # The simulated ESXi hosts need root for their SSH servers

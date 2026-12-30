@@ -7,7 +7,9 @@ NAME, PORT              how it is called and where it listens
 TRANSPORT               "tls" (certificate pinned by its fingerprint) or "ssh" (pinned host key and the panel's key)
 NODES                   True if one connection shows several machines
 OPS                     what can be done with its VMs, in the order of the panel
-SNAPSHOT_MEMORY         "choice", "always" (when running) or "vm" (a setting of the VM decides)
+SNAPSHOT_MEMORY         "choice", "always" (when running), "vm" (a setting of the VM decides) or "never"
+SNAPSHOT_DESCRIPTION    False if its snapshots only have a name
+SECRET, LONGEST         what it gets in with, if it is not a password of up to 256 characters
 guide(key)              what the person has to do on the server, for the form that adds it
 inventory(conn, secret) the same shape as the other platforms. Each VM has a "uid": what identifies it wherever it is
 read(conn, secret, path)           a VM, now
@@ -23,9 +25,9 @@ from ..db import database, secret_value
 from ..esxi_config import NotPossible, _p, _plan
 from ..proxmox import NoAnswer
 from ..ssh import ConnectionFailure
-from . import hyperv, kvm, vcenter, xen
+from . import hyperv, kubevirt, kvm, nutanix, ovirt, vcenter, xen
 
-ALL = {"hyperv": hyperv, "xen": xen, "kvm": kvm, "vcenter": vcenter}
+ALL = {"vcenter": vcenter, "hyperv": hyperv, "xen": xen, "kvm": kvm, "nutanix": nutanix, "ovirt": ovirt, "kubevirt": kubevirt}
 OLD = {"esxi": "ESXi", "proxmox": "Proxmox VE"}
 TYPES = (*OLD, *ALL)
 POWER = {"vm_power_on", "vm_shutdown", "vm_reboot", "vm_power_off", "vm_reset", "vm_suspend"}
@@ -53,7 +55,7 @@ def not_yet(conn, what):
 def about(type):
     """What the browser has to know of a server's platform. ops: None if it can do everything."""
     m = ALL.get(type)
-    return dict(platform=name(type), ops=list(m.OPS) if m else None, nodes=type == "proxmox" or bool(m and m.NODES), snapshot_memory=m.SNAPSHOT_MEMORY if m else "choice", has_password=bool(m and m.TRANSPORT == "tls"))
+    return dict(platform=name(type), ops=list(m.OPS) if m else None, nodes=type == "proxmox" or bool(m and m.NODES), snapshot_memory=m.SNAPSHOT_MEMORY if m else "choice", snapshot_description=getattr(m, "SNAPSHOT_DESCRIPTION", True), credential=getattr(m, "SECRET", "password"), has_password=bool(m and m.TRANSPORT == "tls"))
 
 
 def guides():
@@ -78,8 +80,9 @@ def credentials(type, d):
     if m.TRANSPORT == "ssh":
         return u, None
     s = d.get("secret_value")
-    if not isinstance(s, str) or not 0 < len(s) <= 256 or any(ord(x) < 32 for x in s):
-        raise NotPossible("Enter the password of that user.")
+    s = s.strip() if hasattr(m, "SECRET") and isinstance(s, str) else s
+    if not isinstance(s, str) or not 0 < len(s) <= getattr(m, "LONGEST", 256) or any(ord(x) < 32 for x in s):
+        raise NotPossible(f"Enter the {getattr(m, 'SECRET', 'password of that user')}.")
     return u, s
 
 
@@ -116,6 +119,7 @@ def _elsewhere(conn, uid):
 def view(conn, secret, path):
     m = ALL[conn["type"]]
     e = m.read(conn, secret, path)
+    e["snapshots"] = [{k: v for k, v in x.items() if not k.startswith("_")} for x in e["snapshots"]]
     return dict(dict(type=conn["type"], kind="vm", node=None, cores_per_socket=1, ip=[], cd=None, question="", protected=False, locked="", template=False, pending=False, permissions=dict(vm=True)), **{k: v for k, v in e.items() if not k.startswith("_")})
 
 
@@ -159,6 +163,8 @@ def plan_op(conn, secret, op, d):
             raise NotPossible("The description has at most 200 characters, on one line.")
         if d["name"] in [s["name"] for s in e["snapshots"]]:
             raise NotPossible("There is already a snapshot with that name.")
+        if d["description"] and not getattr(m, "SNAPSHOT_DESCRIPTION", True):
+            warnings.append(f"The snapshots of {m.NAME} do not have a description: only the name is saved.")
         d["memory"] = state == "powered_on" and (m.SNAPSHOT_MEMORY == "always" or m.SNAPSHOT_MEMORY == "choice" and bool(d.get("memory")))
         warnings.append("It is not a backup: delete it when you no longer need it.")
     if op in ("snap_revert", "snap_delete"):

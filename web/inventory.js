@@ -131,7 +131,7 @@ function actions(x, m) {
     case 'root': return [x.hosts.length > 0 && read(), ad && B('Add server', () => addServer()), ad && B('New datacenter', newDatacenter, 'p')];
     case 'datacenter': return [x.hosts.length > 0 && read(), ad && !x.demo && B('Add server', () => addServer({ datacenter_id: x.o.id })), ad && name('datacenters'), ad && !x.demo && B('Delete', () => erase(x), 'danger'), ad && B('New cluster', () => newCluster(x), 'p')];
     case 'cluster': return [x.hosts.length > 0 && read(), ad && name('clusters'), ad && x.hosts.some(y => !y.o.ops) && B('Add storage', () => addStorage(x.hosts)), ad && B('Delete', () => erase(x), 'danger'), ad && !x.demo && B('Add server', () => addServer({ cluster_id: x.o.id }), 'p')];
-    case 'host': return [read(), ad && !x.o.error && !x.o.ops && B('New VM', () => newVm(x.o), 'p'), ad && !x.o.ops && B('Add storage', () => addStorage([x])), ad && B('Move to…', () => move(x, m)), ad && !x.demo && [(!x.o.ops || x.o.has_password) && B(x.o.ops ? 'Change the password' : 'Prepare access', () => prepareServer(x.o)), B('Remove', () => removeServer(x.o), 'danger')]];
+    case 'host': return [read(), ad && !x.o.error && !x.o.ops && B('New VM', () => newVm(x.o), 'p'), ad && !x.o.ops && B('Add storage', () => addStorage([x])), ad && B('Move to…', () => move(x, m)), ad && !x.demo && [(!x.o.ops || x.o.has_password) && B(x.o.ops ? `Change the ${x.conn.credential}` : 'Prepare access', () => prepareServer(x.o)), B('Remove', () => removeServer(x.o), 'danger')]];
     case 'node': return [ad && !x.conn.ops && x.cur !== 'bad' && B('New VM', () => newVm(x.conn, x.n), 'p')];
     case 'vm': return vmActions(x);
     default: return null;
@@ -158,7 +158,7 @@ const PARTS = {
   vms: ['Virtual machines', (x, v) => listOf(x.vms, 'There are no virtual machines here.', ['Virtual machine', 'Status', 'Server', 'Storage', 'CPU', 'RAM'], y =>
     [h('td', {}, ref(y, v)), h('td', {}, power(y.o.state)), h('td', {}, ref(y.parent, v)), h('td', {}, y.ds[0] ? ref(y.ds[0], v) : '—'), h('td.num', {}, y.o.cpus), h('td.num', {}, ram(y.o.ram_mb))])],
   ds: ['Storage', (x, v) => listOf(x.ds, 'No storage has been read.', ['Storage', 'Type', 'Free', 'Capacity', 'Seen by', 'VMs'], y =>
-    [h('td', {}, ref(y, v)), h('td', {}, y.o.s3 ? 'S3 bucket' : y.o.type || '—'), h('td.num', {}, gb(y.o.free_space)), h('td.num', {}, gb(y.o.total)), h('td', {}, y.hosts.length > 1 ? h('span.badge.good', {}, `${y.hosts.length} servers`) : y.hosts[0].n), h('td.num', {}, y.vms.length)])],
+    [h('td', {}, ref(y, v)), h('td', {}, y.o.s3 ? 'S3 bucket' : y.o.type || '—'), h('td.num', {}, y.o.total ? gb(y.o.free_space) : '—'), h('td.num', {}, y.o.total ? gb(y.o.total) : '—'), h('td', {}, y.hosts.length > 1 ? h('span.badge.good', {}, `${y.hosts.length} servers`) : y.hosts[0].n), h('td.num', {}, y.vms.length)])],
   ha: ['High availability', x => haPage(x)],
   storage_name: ['Storage', x => storagePage(x)],
   network: ['Network', x => networkPage(x)],
@@ -172,7 +172,7 @@ function summary(x, v) {
   const o = x.o, failures = x.hosts.filter(y => y.o.error && x.t !== 'vm' && x.t !== 'ds' && x.t !== 'network').map(y => h('.note.bad', {}, x.t !== 'host' && h('strong', {}, y.n + ': '), y.o.error));
   if (x.t === 'vm') return [h('.sheet', {}, data([['Status', power(o.state)], ['Server', ref(x.parent, v)], ['System', system(o.so)], ['CPU', `${o.cpus} vCPUs`], ['Memory', ram(o.ram_mb)], o.disks != null && ['Disks', String(o.disks)],
     ['Storage', x.ds[0] && ref(x.ds[0], v)], ['Networks', x.networks.length ? h('.row', {}, x.networks.map(r => ref(r, v))) : (o.networks || []).join(', ')], ['File', x.conn.type === 'esxi' && h('span.mono', {}, o.path)], [x.conn.type === 'proxmox' ? 'Proxmox HA' : 'High availability', o.ha]])), now(x)];
-  if (x.t === 'ds') return [h('.sheet.measures', {}, bar('Used', o.total - o.free_space, o.total, gb)), h('.sheet', {}, data([['Type', o.s3 ? 'S3 bucket, for ISO images, templates and backups' : o.type], ['Identifier', o.uuid && h('span.mono', {}, o.uuid)], ['Shared', x.hosts.length > 1 ? `Yes, seen by ${x.hosts.length} servers` : 'No, only seen by ' + x.hosts[0].n]])), PARTS.servers[1](x, v)];
+  if (x.t === 'ds') return [o.total > 0 && h('.sheet.measures', {}, bar('Used', o.total - o.free_space, o.total, gb)), h('.sheet', {}, data([['Type', o.s3 ? 'S3 bucket, for ISO images, templates and backups' : o.type], ['Identifier', o.uuid && h('span.mono', {}, o.uuid)], ['Shared', x.hosts.length > 1 ? `Yes, seen by ${x.hosts.length} servers` : 'No, only seen by ' + x.hosts[0].n]])), PARTS.servers[1](x, v)];
   if (x.t === 'network') return [PARTS.servers[1](x, v)];
   if (x.t === 'host' || x.t === 'node') { const c = x.t === 'host' ? o : x.conn, e = x.t === 'host' ? c.inventory?.machines[0] : o;
     return [failures, measures(x), h('.sheet', {}, data([['Platform', c.inventory?.version], x.t === 'node' && ['Connection', ref(x.parent, v)], c.type !== 'proxmox' && ['Hardware', [e?.vendor, e?.model].filter(Boolean).join(' ')], ['Processor', e?.cpu], ['Memory', e?.ram_mb && ram(e.ram_mb)], ['Serial number', e?.serial],

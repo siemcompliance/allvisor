@@ -5,7 +5,7 @@ from . import winrm
 
 NAME, PORT, TRANSPORT, NODES = "Hyper-V", 5986, "tls", False
 OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete")
-SNAPSHOT_MEMORY = "vm"
+SNAPSHOT_MEMORY, SNAPSHOT_DESCRIPTION = "vm", False
 SNAPSHOT_NAME, SNAPSHOT_HELP = r"[^\x00-\x1f]{1,80}", "The name has between 1 and 80 characters."
 USER, USER_HELP = r"[^\s/\[\]:;|=,+*?<>\"@\\][^/\[\]:;|=,+*?<>\"\x00-\x1f]{0,199}", "The user looks like Administrator, DOMAIN\\name or name@domain.local."
 STATE = {"Running": "powered_on", "Off": "powered_off", "Paused": "suspended", "Saved": "suspended", "FastSaved": "suspended", "RunningCritical": "powered_on", "OffCritical": "powered_off", "PausedCritical": "suspended", "SavedCritical": "suspended", "FastSavedCritical": "suspended"}
@@ -115,8 +115,6 @@ def order(e, op, d):
 
 
 def remarks(e, op, d):
-    if op == "snap_create" and d["description"]:
-        yield "Hyper-V does not keep a description for its checkpoints: only the name is saved."
     if op == "vm_suspend":
         yield "It stops serving until you resume it. Its memory stays in use on the server."
     if op == "snap_create" and e["state"] == "powered_on":

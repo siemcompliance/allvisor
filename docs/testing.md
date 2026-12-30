@@ -15,6 +15,8 @@ Almost everything that changes a server has been tested only against simulated s
 | KVM: reading, power and snapshots | Tested with a real libvirt 10 and QEMU 8.2, over SSH as root, without hardware acceleration. Not tested: other versions, a user in the `libvirt` group, VMs in Ceph, LVM or iSCSI |
 | Hyper-V: reading, power and snapshots | Simulated. The sign-in is real NTLM and the scripts run in PowerShell 7, but against a stand-in for Microsoft's module. **Not yet verified:** a real Windows Server, Windows PowerShell 5.1, domain accounts, and the state a VM is left in after reverting |
 | XCP-ng and XenServer: reading, power and snapshots | Simulated API, with the rules of its published source code. **Not yet verified** on a real server or pool |
+| vCenter: reading, power and snapshots | Against vcsim, the simulator of VMware's govmomi project. **Not yet verified** on a real vCenter |
+| Nutanix, oVirt and KubeVirt: reading, power and snapshots | Simulated APIs, written from their published definitions. **Not yet verified** on real ones |
 | Linux ready to use | All the systems of the list really start in QEMU, with their user, fixed IP and disks. Hosts are simulated |
 | AI assistants | Tested, also with Claude Code and with two copies behind a balancer. Servers are simulated |
 | Moving a running VM between two ESXi hosts | Simulated servers only |
@@ -34,4 +36,4 @@ python -m pip install -r requirements.txt pytest httpx
 python -m pytest tests
 ```
 
-Some need Linux with root, `slapd`, QEMU, libvirt or PowerShell, and are skipped without them. To run them on PostgreSQL, and the ones with several copies: `export ALLVISOR_TEST_PG="$(tests/lab/postgres.sh /var/tmp/pg 5544)"`.
+Some need Linux with root, `slapd`, QEMU, libvirt, PowerShell or [vcsim](https://github.com/vmware/govmomi/releases), and are skipped without them. To run them on PostgreSQL, and the ones with several copies: `export ALLVISOR_TEST_PG="$(tests/lab/postgres.sh /var/tmp/pg 5544)"`.

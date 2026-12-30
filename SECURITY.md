@@ -26,7 +26,7 @@ Only the latest version receives corrections.
 
 - What an assistant reads from your panel (names, addresses, configuration) goes to the service behind it. Give a read-only access, or none, if that is a problem for you.
 - Anybody with an access token can read your inventory until it expires. Treat it as a password, and revoke it if in doubt.
-- **Whoever controls the panel controls your servers.** It holds a key with root access to your ESXi hosts and your KVM servers, and the passwords you gave it for Hyper-V, XCP-ng and XenServer, encrypted. Run it on a trusted computer, with an encrypted disk, and do not expose it to the internet.
+- **Whoever controls the panel controls your servers.** It holds a key with root access to your ESXi hosts and your KVM servers, and the passwords and tokens you gave it for the other platforms, encrypted. Run it on a trusted computer, with an encrypted disk, and do not expose it to the internet.
 - Whoever can read the data folder as your user, or as administrator of that computer, can decrypt the credentials.
 - On Linux and macOS the private SSH key is lent to `ssh` through an agent and does not touch the disk. Windows has no such agent, so while a connection lasts the key is in a temporary file of your user, deleted at the end. If the computer shuts down suddenly, that file may remain.
 - The first sign-in after installing uses a single-use link, shown in the window and stored in the data folder.

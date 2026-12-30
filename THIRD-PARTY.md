@@ -48,4 +48,4 @@ AllVisor does not include them. If you create a VM with Linux ready to use, it d
 
 ## Trademarks
 
-VMware, ESXi, vSphere, VMware Tools and VMFS are trademarks of Broadcom. Proxmox is a registered trademark of Proxmox Server Solutions GmbH. Hyper-V and Windows are trademarks of Microsoft. XenServer is a trademark of Cloud Software Group. XCP-ng is a project of Vates. libvirt and KVM belong to their communities. Amazon S3 is a trademark of Amazon. The names are used only to say what AllVisor works with. No logo or image of theirs is included.
+VMware, ESXi, vSphere, VMware Tools and VMFS are trademarks of Broadcom. Proxmox is a registered trademark of Proxmox Server Solutions GmbH. Hyper-V and Windows are trademarks of Microsoft. XenServer is a trademark of Cloud Software Group. XCP-ng is a project of Vates. Nutanix is a trademark of Nutanix. oVirt, KVM and OpenShift are trademarks of Red Hat, Oracle Linux of Oracle, Harvester of SUSE, and Kubernetes and KubeVirt of The Linux Foundation. libvirt belongs to its community. Amazon S3 is a trademark of Amazon. The names are used only to say what AllVisor works with. No logo or image of theirs is included.

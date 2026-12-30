@@ -20,22 +20,30 @@
 
 The Proxmox token only reads until you extend it. **Grant write permissions** shows exactly which ones are needed, and **Permissions** withdraws them.
 
-### Hyper-V, XCP-ng, XenServer and KVM
+### vCenter, Hyper-V, XCP-ng, XenServer, KVM, Nutanix, oVirt and KubeVirt
 
 The form tells you what to do on the server. The panel changes nothing there to get in, and checks the access before saving it.
 
 | Server | What it needs |
 |---|---|
+| vCenter | Version 6.7 or newer. Nothing to install. A user such as `administrator@vsphere.local`, or one with the permissions you choose |
 | Hyper-V | WinRM over HTTPS, port 5986. The form gives you the PowerShell commands that turn it on, with a certificate made there. An administrator, or a user in Hyper-V Administrators and Remote Management Users |
 | XCP-ng, XenServer | Nothing. Give the address of the master of the pool, and `root` or a user with the role VM Power Admin or higher |
 | KVM | `virsh` on the server, and the panel's key in the SSH keys of `root` or of a user in the `libvirt` group. The form gives you the command |
+| Nutanix AHV | The address of Prism Central, version 2024.3 or newer. Not the one of Prism Element |
+| oVirt, OLVM, Red Hat Virtualization | The address of the engine, and a user with its domain, such as `admin@internal` |
+| KubeVirt, OpenShift, Harvester | The address of the Kubernetes API and a token. The form gives you the `kubectl` command that creates an account with only the permissions it needs |
 
 What they can do for now: see the servers and their VMs, start, shut down, suspend and reset VMs, and take, revert to and delete snapshots. Good to know:
 
 - **The same VM on two servers**, as with a replica or a copy: the panel does not start it if the other server is running it, nor if the other one does not respond. It only knows about the servers that are in the panel.
+- **vCenter and ESXi:** add each host only once, through its vCenter or on its own. The panel does not compare one with the other.
 - **Hyper-V failover clusters:** their VMs are shown, but not started nor stopped from here. The cluster could start them again by itself.
 - **Hyper-V snapshots:** the settings of each VM decide whether the memory is saved. By default, it is not.
 - **KVM snapshots:** only with qcow2 disks. If the VM is running, its memory is saved too, and it stops while that lasts.
+- **Going back to a snapshot** needs the VM powered off on Nutanix, oVirt and KubeVirt. oVirt also deletes the snapshots taken after it.
+- **Nutanix:** its recovery points are the snapshots here. One that also keeps other VMs is not deleted from the panel.
+- **KubeVirt:** it gives the system some seconds to shut down, a setting of each VM, and then cuts its power. A suspended VM keeps its memory in the node, not on disk.
 - **If you change the password** on the server, use **Change the password** in Connections.
 - **When you remove a KVM server**, delete the panel's key from it. Its line ends in `allvisor`.
 
