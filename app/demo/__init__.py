@@ -49,9 +49,9 @@ def _powered_off_all(h):
 def set_failure(h, which, no_bmc=False):
     if h not in ESXI or which not in FAILURES:
         raise ValueError
+    (DIR / h / "failure").write_text(which)      # first: a server that still answers with its VMs off would leave nothing to start elsewhere
     if which == "fall":
         _powered_off_all(h)
-    (DIR / h / "failure").write_text(which)
     (DIR / h / "no_bmc").write_text("1" if no_bmc else "")
 
 

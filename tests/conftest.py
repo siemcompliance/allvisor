@@ -22,6 +22,7 @@ import pytest
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PASSWORD = "horse-correct-9"
 if os.name == "nt":      # the simulated servers need a Unix shell
+    os.environ["PYTHONUTF8"] = "1"      # like start.cmd: without it the program starts another one, which would survive the first
     collect_ignore_glob = [f for f in os.listdir(os.path.dirname(__file__)) if f.startswith("test_") and f not in ("test_panel.py", "test_passkey.py", "test_tls.py", "test_upgrade.py")]
 
 

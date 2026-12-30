@@ -30,7 +30,7 @@ def _start_up(data, **env):
 def test_generated_certificate(panel):
     d = panel.data + "/tls/"
     assert sorted(os.listdir(d)) == ["ca.pem", "cert.pem", "key.pem"]   # the authority's key is not stored
-    assert all(os.stat(d + f).st_mode & 0o77 == 0 for f in os.listdir(d))
+    assert os.name == "nt" or all(os.stat(d + f).st_mode & 0o77 == 0 for f in os.listdir(d))
     ca = x509.load_pem_x509_certificate(open(d + "ca.pem", "rb").read())
     assert ca.extensions.get_extension_for_class(x509.NameConstraints).critical
     r = httpx.get(panel.url, verify=panel.tls)
