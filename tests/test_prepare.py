@@ -1,7 +1,7 @@
 """Automatic setup with the root password, against simulated ESXi and Proxmox.
 
 The ESXi hosts are real sshd (one through PAM, another through password) with their own /etc/shadow and keys.
-The ESXi part needs Linux, root and sshd; the Proxmox one runs on any computer with openssl. Uses ports 2211, 2212, 2213 and 443 of 127.0.0.2.
+The ESXi part needs Linux, root and sshd; the Proxmox one runs on any computer with openssl. Uses ports 2211, 2212, 2213 and 443 of 127.0.0.9.
 """
 import glob
 import http.server
@@ -321,9 +321,9 @@ def test_not_esxi_and_changed_identity(panel, admin, lab, watcher):
 @lab_only
 def test_ssh_off(panel, admin, lab, watcher):
     e = lab["off_state"]
-    s = serve_up(SOAP, "127.0.0.2", 443)
+    s = serve_up(SOAP, "127.0.0.9", 443)
     SOAP.power_on = e.power_on
-    x = {**data(e), "address": "127.0.0.2"}
+    x = {**data(e), "address": "127.0.0.9"}
     i = admin("connections/identity", x)
     assert i["ssh_off"] and "Enable" in i["step"]
     y = {**x, "web_fingerprint": i["web_fingerprint"], "root_password": ROOT}
