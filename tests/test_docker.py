@@ -1,4 +1,4 @@
-"""The real image, with the real compose files. ALLVISOR_TEST_DOCKER=allvisor:1.3.0 says which image; it is not built here."""
+"""The real image, with the real compose files. ALLVISOR_TEST_DOCKER=allvisor:1.3.1 says which image; it is not built here."""
 import json
 import os
 import secrets

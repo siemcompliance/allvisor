@@ -1,7 +1,7 @@
 """PostgreSQL, for those who want it: the connection, its settings and what differs from SQLite.
 
-The settings are in database.json, in the data folder, with the password encrypted. The connection always goes over TLS,
-except to this same computer, and the server is identified by an authority or by its certificate's fingerprint.
+The settings are in database.json, in the data folder, with the password encrypted. The connection goes over TLS,
+except to this same computer or if a person asked for sslmode=disable, and the server is identified by an authority or by its certificate's fingerprint.
 """
 import base64
 import hashlib
@@ -67,6 +67,14 @@ def _this_computer(host):
     return host in ("localhost", "127.0.0.1", "::1")
 
 
+def in_the_clear(o):
+    """Does what travels to the database go without encryption over a network, because somebody asked for it?"""
+    return o.get("sslmode") == "disable" and not all(_this_computer(h) for h, _ in hosts(o))
+
+
+CLEAR = "The connection to PostgreSQL is NOT encrypted (sslmode=disable). Whoever can see that network can read the data of the panel, and perhaps the password of the database, and could change what travels. Use it only on a closed network."
+
+
 def hosts(o):
     """"a,b:5433" -> [(a, 5432), (b, 5433)]. With several, the one that accepts writes is used."""
     r = []
@@ -106,12 +114,13 @@ def _open_one(o, host, port):
                    application_name=f"{config.APP_NAME} {socket.gethostname()}"[:63])
     try:
         try:
-            c = CoreConnection(**options, ssl_context=_context(o))
+            c = CoreConnection(**options, ssl_context=False if o.get("sslmode") == "disable" else _context(o))
         except InterfaceError as e:
             if "refuses SSL" not in str(e):
                 raise
             if not _this_computer(host):
-                raise Failed(f"PostgreSQL at {host} does not accept encrypted connections. Turn on \"ssl\" there: the password and the data would travel in the clear.")
+                raise Failed(f"PostgreSQL at {host} does not accept encrypted connections. Turn on \"ssl\" there: without it, the data would travel in the clear. "
+                             "If you accept that, on a closed network, ask for it with sslmode=disable.")
             c = CoreConnection(**options, ssl_context=False)
     except ssl.SSLCertVerificationError as e:
         if e.verify_code in (10,):
@@ -270,7 +279,8 @@ class Postgres:
 
     def describe(self):
         return dict(type="postgresql", **{k: self.o[k] for k in ("host", "port", "database", "user")},
-                    verified="fingerprint" if self.o.get("fingerprint") else "authority" if self.o.get("ca") else "system")
+                    sslmode=self.o.get("sslmode") or "", clear=in_the_clear(self.o),
+                    verified="none" if self.o.get("sslmode") == "disable" else "fingerprint" if self.o.get("fingerprint") else "authority" if self.o.get("ca") else "system")
 
     def _take(self, begin):
         """A connection with the transaction already open. One kept from before may be dead: nothing has been asked yet, so another is opened."""
@@ -370,7 +380,7 @@ def check(o):
     """The options as they will be kept, or Failed with what is wrong."""
     g = lambda k, n: str(o.get(k) or "").strip()[:n]
     r = dict(host=g("host", 500), port=o.get("port") or 5432, database=g("database", 63), user=g("user", 63), password=str(o.get("password") or ""),
-             ca=g("ca", 200_000), fingerprint=g("fingerprint", 95).replace(":", "").lower())
+             ca=g("ca", 200_000), fingerprint=g("fingerprint", 95).replace(":", "").lower(), sslmode=g("sslmode", 20).lower())
     if not r["host"] or not r["database"] or not r["user"]:
         raise Failed("The address, the database or the user is missing.")
     if not str(r["port"]).isdigit() or not 0 < int(r["port"]) < 65536:
@@ -379,6 +389,12 @@ def check(o):
     hosts(r)
     if r["fingerprint"] and not re.fullmatch("[0-9a-f]{64}", r["fingerprint"]):
         raise Failed("The fingerprint must have 64 hexadecimal digits.")
+    if r["sslmode"] in ("require", "verify-ca", "verify-full"):
+        r["sslmode"] = ""       # what is done anyway: encrypted, and checking who the server is
+    if r["sslmode"] not in ("", "disable"):
+        raise Failed("\"sslmode\" can only be disable, which does not encrypt, or verify-full, which is what is done without it.")
+    if r["sslmode"] and (r["ca"] or r["fingerprint"]):
+        raise Failed("With sslmode=disable there is no certificate to check: remove the authority or the fingerprint, or remove sslmode.")
     if r["ca"]:
         try:
             ssl.create_default_context(cadata=r["ca"])
@@ -419,6 +435,8 @@ def wait_for(e, file):
     while True:
         try:
             e.server()
+            if in_the_clear(e.o):
+                print(f"WARNING. {CLEAR}", flush=True)
             return e
         except Unknown as x:
             more = f"\nIf you recognize that certificate, add this line to {file}:\n  fingerprint: {x.fingerprint}" if file != FILE else ""

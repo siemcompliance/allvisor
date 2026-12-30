@@ -15,7 +15,7 @@ from . import config, db, postgres, system
 from .db import Failed
 
 PATH = Path(os.environ["ALLVISOR_DATABASE_FILE"]).absolute() if os.environ.get("ALLVISOR_DATABASE_FILE") else None
-KEYS = ("type", "host", "port", "database", "user", "password", "password_file", "ca", "ca_file", "fingerprint")
+KEYS = ("type", "host", "port", "database", "user", "password", "password_file", "ca", "ca_file", "fingerprint", "sslmode")
 MARK = config.DATA_DIR / "database-in-use.json"
 NAMES = {"postgresql": "PostgreSQL", "sqlite": "a file"}
 

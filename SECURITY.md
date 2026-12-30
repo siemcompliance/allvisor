@@ -13,7 +13,7 @@ Only the latest version receives corrections.
 - **Roles.** Viewer, operator and administrator, checked on the server for every request.
 - **Browser.** Strict content policy without external resources, checks against requests from other websites, and cookies that scripts cannot read.
 - **Credentials.** Encrypted with AES-256-GCM. The key is `master-key`, in the data folder, readable only by the user who runs the panel.
-- **PostgreSQL**, if you use it. Always over TLS, except on the same computer, checking its authority or the certificate you accepted. The credentials are encrypted before they get there, and the key never does.
+- **PostgreSQL**, if you use it. Over TLS, except on the same computer, checking its authority or the certificate you accepted. Without encryption only if you ask for it with `sslmode=disable`: then whoever controls that network could make themselves administrator of the panel. The credentials are encrypted before they get there, and the key never does.
 - **Docker.** The image runs as a user without privileges, on a read-only system and without capabilities. It has no secrets inside. The port is published only on the same computer unless you change it.
 - **Several copies.** The key reaches another computer only inside an invitation encrypted with a phrase, valid for 24 hours. The address of a person is taken from the balancer only if it is one of `ALLVISOR_PROXIES`.
 - **Servers.** You confirm the identity of each server the first time. If it changes, the panel refuses to connect and sends nothing.

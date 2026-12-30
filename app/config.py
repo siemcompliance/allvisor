@@ -40,7 +40,7 @@ try:
 except ValueError as _e:
     raise SystemExit(f"ALLVISOR_PROXIES must have addresses or networks separated by commas: {_e}")
 APP_NAME = "AllVisor"      # the only place where the name is written for the program and its web page
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 CONTAINER = bool(os.environ.get("ALLVISOR_CONTAINER"))      # set in the Docker image
 
 SESSION_MAX = 8 * 3600       # total length of a session

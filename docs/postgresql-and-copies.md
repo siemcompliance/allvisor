@@ -6,7 +6,7 @@ You need PostgreSQL if you want **several copies of AllVisor working at once**, 
 
 ## Move to PostgreSQL
 
-You need PostgreSQL 12 or later, with `ssl = on`, and an empty database with its own user:
+You need PostgreSQL 12 or later, with `ssl = on` ([or without it](#without-ssl)), and an empty database with its own user:
 
 ```
 CREATE ROLE allvisor LOGIN PASSWORD '...';
@@ -23,11 +23,25 @@ It asks for the password. For a new installation do the same: start with the fil
 
 - **What happens.** Everything is copied, read back and compared row by row. Only if it is identical does the panel start using PostgreSQL. The original file is not modified and stays where it was. If anything fails, nothing changes.
 - **While it moves**, the panel makes everybody wait a few seconds. It refuses if a migration, a change or a restart of VMs is under way.
-- **The certificate.** If a public authority signed it, nothing else is needed. If not, give the authority's file, or accept the fingerprint after comparing it with the one of the server. Unencrypted connections are accepted only on the same computer.
+- **The certificate.** If a public authority signed it, nothing else is needed. If not, give the authority's file, or accept the fingerprint after comparing it with the one of the server. On the same computer nothing of this is needed.
 - **The password** is stored encrypted, in `database.json`.
 - **Keep `master-key` apart.** The saved credentials are encrypted in PostgreSQL and the key is **not** there. A backup of the database is useless without the key, and a backup with both together protects nothing: keep them in different places.
 
 To go back: **Database > Back to a file**, which brings today's data, or `./start.sh database sqlite`. With `--original` it returns to the file as it was on the day of the move, and what was done since stays only in PostgreSQL.
+
+### Without ssl
+
+If your PostgreSQL has no `ssl`, AllVisor refuses to connect over a network until you ask for it. End the address with `?sslmode=disable`, with everything between quotes:
+
+```
+./start.sh database postgresql 'postgresql://allvisor@db.example.com:5432/allvisor?sslmode=disable'
+```
+
+In the panel it is a box, under **It does not have "ssl" turned on**. In a YAML file, the line `sslmode: disable`.
+
+Whoever can see the network between AllVisor and PostgreSQL can then read the data of the panel, and perhaps the password of the database, and could change what travels until becoming administrator of the panel, which controls your servers. The passwords of your servers are still encrypted. Use it only on a closed network. AllVisor reminds you when it starts and in **Database**.
+
+To turn on `ssl` later in PostgreSQL does not affect the applications that connect without it. Then bring the data back to a file and move it again without `sslmode`, or remove the line from the YAML file and restart.
 
 ### Set the database from a file
 
@@ -48,6 +62,7 @@ ca_file: postgres-ca.pem
 - `host` accepts several: `[db1.example.com, "db2.example.com:5433"]`.
 - The password can be in its own file (`password_file`) or here (`password`, between single quotes).
 - For the certificate: nothing if a public authority signed it, `ca_file` (or `ca`, with the PEM), or `fingerprint`, its SHA-256. If it is missing, AllVisor does not start and tells you the fingerprint it found.
+- `sslmode: disable` connects [without encryption](#without-ssl).
 - Paths are relative to the folder of the YAML.
 
 **A mistake never opens an empty panel.** The data folder remembers where its data is. If the file points to another database, or to an empty one, AllVisor does not start and says what it expected. To take the data to the database that the file says, with the panel closed: `./start.sh database move`. The same if you change from PostgreSQL to `sqlite`, except when the panel already works with the file: then run `./start.sh database sqlite` first, and change the file afterwards.
