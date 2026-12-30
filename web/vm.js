@@ -40,7 +40,7 @@ function live(x, draw, wait = 'Reading the VM…') {
 const permission = (x, e) => !e.permissions.vm && ad() && h('.note.cutoff', {}, h('.row.ends', {}, h('span', {}, 'The panel can see this VM, but not change it.'), button('See and grant permissions', 'p', async () => grantPermissions(x.conn))));
 /** What can only be known by asking the server at the moment. */
 export const now = x => live(x, e => [
-  e.question && h('.note.cutoff', {}, h('strong', {}, 'The VM is waiting for an answer. Answer it in the ESXi web interface.'), h('.mono.small.output', {}, e.question)),
+  e.question && h('.note.cutoff', {}, h('strong', {}, `The VM is waiting for an answer. Answer it in ${x.conn.type === 'esxi' ? 'the ESXi web interface' : x.conn.platform}.`), h('.mono.small.output', {}, e.question)),
   e.locked && h('.note.cutoff', {}, `${x.conn.platform} has it locked by another task (${e.locked}).`),
   e.pending && h('.note.cutoff', {}, 'There are changes that will apply when it is shut down and powered on.'),
   e.ip.length > 0 && h('.sheet', {}, h('dl.data', {}, h('dt', {}, 'IP'), h('dd', {}, h('span.mono', {}, e.ip.join(', '))))),

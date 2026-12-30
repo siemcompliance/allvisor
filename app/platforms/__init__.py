@@ -23,9 +23,9 @@ from ..db import database, secret_value
 from ..esxi_config import NotPossible, _p, _plan
 from ..proxmox import NoAnswer
 from ..ssh import ConnectionFailure
-from . import hyperv, kvm, xen
+from . import hyperv, kvm, vcenter, xen
 
-ALL = {"hyperv": hyperv, "xen": xen, "kvm": kvm}
+ALL = {"hyperv": hyperv, "xen": xen, "kvm": kvm, "vcenter": vcenter}
 OLD = {"esxi": "ESXi", "proxmox": "Proxmox VE"}
 TYPES = (*OLD, *ALL)
 POWER = {"vm_power_on", "vm_shutdown", "vm_reboot", "vm_power_off", "vm_reset", "vm_suspend"}
