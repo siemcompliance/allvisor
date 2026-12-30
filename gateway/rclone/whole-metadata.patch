@@ -1,0 +1,31 @@
+--- a/vfs/vfscache/item.go
++++ b/vfs/vfscache/item.go
+@@ -11,6 +11,7 @@
+ 	"time"
+ 
+ 	"github.com/rclone/rclone/fs"
++	"github.com/rclone/rclone/fs/config"
+ 	"github.com/rclone/rclone/fs/fserrors"
+ 	"github.com/rclone/rclone/fs/operations"
+ 	"github.com/rclone/rclone/lib/file"
+@@ -212,10 +213,19 @@
+ // call with the lock held
+ func (item *Item) _save() (err error) {
+ 	osPathMeta := item.c.toOSPathMeta(item.name) // No locking in Cache
+-	out, err := os.Create(osPathMeta)
++	// gateway: write aside and rename, so that a power cut never leaves it empty
++	out, err := os.CreateTemp(config.GetCacheDir(), "meta-*")
+ 	if err != nil {
+ 		return fmt.Errorf("vfs cache item: failed to write metadata: %w", err)
+ 	}
++	defer func() {
++		if err == nil {
++			err = os.Rename(out.Name(), osPathMeta)
++		}
++		if err != nil {
++			_ = os.Remove(out.Name())
++		}
++	}()
+ 	defer fs.CheckClose(out, &err)
+ 	encoder := json.NewEncoder(out)
+ 	encoder.SetIndent("", "\t")

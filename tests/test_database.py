@@ -1,0 +1,240 @@
+"""Moving the data to PostgreSQL and back, and adding another computer. Needs a real PostgreSQL: see conftest.py."""
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+import httpx
+import pytest
+
+import conftest as cf
+
+pytestmark = pytest.mark.skipif(not cf.PG, reason="needs ALLVISOR_TEST_PG")
+UNSIGNED = "a3" * 32
+
+
+@pytest.fixture
+def base():
+    b = cf.Base()
+    yield b
+    b.drop()
+
+
+@pytest.fixture
+def panel():
+    p = cf.Panel(sqlite=True)
+    yield p
+    p.finish()
+
+
+def where(b, **k):
+    return dict(dict(host=cf.PG["host"], port=cf.PG["port"], database=b.name, user=cf.PG["user"], password=cf.PG["password"], ca=open(cf.PG["ca"]).read()), **k)
+
+
+def order(data, *a, input="", rc=0, **env):
+    r = subprocess.run([sys.executable, "-B", "-m", "app", *a], cwd=cf.ROOT_DIR, input=input, text=True, capture_output=True, env={**os.environ, "ALLVISOR_DATA": data, **env})
+    assert (r.returncode != 0) == bool(rc), r.stdout + r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
+    return r.stdout + r.stderr
+
+
+def content(f):
+    c = sqlite3.connect(f"file:{f}?mode=ro", uri=True)
+    r = {t: sorted(map(repr, c.execute(f'SELECT * FROM "{t}"'))) for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+    c.close()
+    return r
+
+
+def fill(panel):
+    """The odd things that a real installation may have."""
+    panel.sql("INSERT INTO connections(name,type,address,port,\"user\",fingerprint,inventory) VALUES(?,?,?,?,?,?,?)", "Ñandú 'x' \"y\" ☃", "esxi", "10.255.255.1", 22, "root", "SHA256:x", json.dumps({"vms": [], "n": "ñ\\u0000"}))
+    panel.sql("INSERT INTO connections(name,type,address,port,\"user\",fingerprint) VALUES('gone','esxi','10.255.255.2',22,'root','SHA256:y')")
+    panel.sql("DELETE FROM connections WHERE name='gone'")
+    for i in range(60):
+        panel.sql("INSERT INTO audit_log(at,\"user\",ip,action,detail,ok) VALUES(?,?,?,?,?,?)", 1.7e9 + i / 7, "bóss", None, "Test ☃", f"row {i}\nwith 'quotes' \\ and %s ? :a", i % 2)
+    panel.sql("INSERT INTO audit_log(at,\"user\",action,detail,ok) VALUES(1.5,'x','NUL',?,1)", "a\0b")
+
+
+def test_move_with_the_panel_open_and_back(panel, base):
+    a = panel.client()
+    a.initial()
+    fill(panel)
+    f = panel.data + "/panel.db"
+    users = panel.sql("SELECT count(*) FROM users")[0][0]
+    v = a("database")
+    assert v["type"] == "sqlite"
+    # what cannot be: wrong password, unknown certificate, an authority that did not sign it, a name it was not issued to
+    assert "password" in a("database/test", where(base, password="other"), wait=400)["error"]
+    r = a("database/test", where(base, ca=""), wait=409)
+    assert r["code"] == "certificate" and len(r["fingerprint"]) == 64, r
+    assert a("database/test", where(base, ca="", fingerprint=r["fingerprint"]))["empty"]
+    assert "certificate" in a("database/test", where(base, ca="", fingerprint=UNSIGNED), wait=502)["error"]
+    assert "not for" in a("database/test", where(base, host="127.0.0.1"), wait=400)["error"]
+    assert a("database/test", where(base))["empty"]
+    assert a("database")["type"] == "sqlite"
+
+    # people keep using it while it is moved
+    errors, finish = [], threading.Event()
+    other = httpx.Client(base_url=panel.url + "/api/", cookies=a.c.cookies, headers={"X-Panel": "1"}, verify=panel.tls, timeout=60)
+
+    def use():
+        while not finish.is_set():
+            x = other.get("connections")
+            if x.status_code != 200:
+                errors.append((x.status_code, x.text))
+    t = threading.Thread(target=use)
+    t.start()
+    n = a("database/postgresql", where(base))
+    time.sleep(1)
+    finish.set()
+    t.join()
+    other.close()
+    assert not errors and n["users"] == users and n["connections"] == 1, (errors[:3], n)
+    v = a("database")      # the same session goes on
+    assert v["type"] == "postgresql" and v["original"] == f and "password" not in json.dumps(v)
+    assert base.sql("SELECT name FROM connections") == [("Ñandú 'x' \"y\" ☃",)]
+    assert base.sql("SELECT detail FROM audit_log WHERE action='NUL'") == [("a\ufffdb",)]
+    assert base.sql("SELECT count(*) FROM audit_log WHERE action='Test ☃'") == [(60,)]
+
+    # the password is only encrypted, and nobody else reads the file
+    g = panel.data + "/database.json"
+    assert stat.S_IMODE(os.stat(g).st_mode) == 0o600
+    for r, _, fs in os.walk(panel.data):
+        for x in fs:
+            b = open(f"{r}/{x}", "rb").read()
+            assert cf.PG["password"].encode() not in b, x
+    assert cf.PG["password"] not in open(panel.data + ".log").read()
+
+    # the original stays as it was: what is done now goes only to PostgreSQL
+    before = hashlib.sha256(open(f, "rb").read()).hexdigest(), content(f)
+    a("datacenters", dict(name="After"))
+    assert a("datacenters", dict(name="AFTER"), wait=409)
+    assert (hashlib.sha256(open(f, "rb").read()).hexdigest(), content(f)) == before
+    # the number of a deleted one is not used again: the log talks about it
+    base.sql("INSERT INTO connections(name,type,address,port,\"user\",fingerprint) VALUES('new','esxi','10.255.255.3',22,'root','z')")
+    assert base.sql("SELECT id FROM connections WHERE name='new'") == [(3,)]
+
+    # it opens again on PostgreSQL, and the same account signs in
+    panel.close()
+    panel.start_up()
+    b = panel.client()
+    b.seed, b.used_at = a.seed, a.used_at
+    b("enter", dict(name="BOSS", password=cf.PASSWORD))
+    b("second_factor", dict(code=b.code()))
+    assert b("database")["type"] == "postgresql"
+
+    # and back, with today's data
+    n = b("database/sqlite", {})
+    assert b("database")["type"] == "sqlite"
+    assert [r[0] for r in panel.sql("SELECT name FROM datacenters")] == ["After"]
+    assert [f for f in os.listdir(panel.data) if f.startswith("panel.before-")] and not os.path.exists(g)
+    panel.sql("INSERT INTO connections(name,type,address,port,\"user\",fingerprint) VALUES('later','esxi','10.255.255.4',22,'root','z')")
+    assert panel.sql("SELECT id FROM connections WHERE name='later'") == [(4,)]
+    panel.close()
+    panel.start_up()
+    assert panel.sql("SELECT count(*) FROM datacenters") == [(1,)]
+
+
+def test_from_the_console(base):
+    d = tempfile.mkdtemp(prefix="panel-", dir="/tmp")
+    url = f"postgresql://{cf.PG['user']}@{cf.PG['host']}:{cf.PG['port']}/{base.name}"
+    p = cf.Panel(sqlite=True)
+    try:
+        c = p.client()
+        c.initial()
+        c("datacenters", dict(name="First"))
+        assert "is open" in order(p.data, "database", "postgresql", url, "--ca", cf.PG["ca"], input=cf.PG["password"] + "\n", rc=1)
+        p.close()
+        assert "other users of this computer" in order(p.data, "database", "postgresql", url.replace("@", ":secret@"), rc=1)
+        r = order(p.data, "database", "postgresql", url, input=cf.PG["password"] + "\n", rc=1)
+        h = r.split("--fingerprint ")[1].strip()
+        assert "is used" not in r and "SQLite" in order(p.data, "database")
+        assert "master-key" in order(p.data, "database", "postgresql", url, "--fingerprint", h, input=cf.PG["password"] + "\n")
+        assert "PostgreSQL" in order(p.data, "database")
+
+        # another installation cannot take over a database with data
+        assert "already has data" in order(d, "database", "postgresql", url, "--ca", cf.PG["ca"], input=cf.PG["password"] + "\n", rc=1)
+        assert not os.path.exists(d + "/database.json")
+
+        # another computer joins with the file and the phrase
+        r = order(p.data, "database", "invite", d + "/x.invite")
+        phrase = next(l.strip() for l in r.splitlines() if l.count("-") == 4 and " " not in l.strip())
+        t = open(d + "/x.invite").read()
+        assert phrase not in t and stat.S_IMODE(os.stat(d + "/x.invite").st_mode) == 0o600
+        e = tempfile.mkdtemp(prefix="panel-", dir="/tmp")
+        assert "does not open" in order(e, "join", d + "/x.invite", input="aaaaa-bbbbb-ccccc-ddddd-eeeee\n", rc=1)
+        assert not os.path.exists(e + "/database.json") and not os.path.exists(e + "/master-key")
+        order(e, "join", d + "/x.invite", input=phrase.upper() + "\n")
+        assert open(e + "/master-key", "rb").read() == open(p.data + "/master-key", "rb").read()
+        assert "already data" in order(e, "join", d + "/x.invite", input=phrase + "\n", rc=1)
+
+        # with another key it does not start: it would write secrets that the others cannot read
+        os.chmod(e + "/master-key", 0o600)
+        open(e + "/master-key", "wb").write(b"\7" * 32)
+        r = order(e, ALLVISOR_PORT=str(p.port), rc=1)
+        assert "key" in r, r
+        shutil.rmtree(e)
+
+        # back to the day before moving
+        base.sql("INSERT INTO datacenters(name) VALUES('Second')")
+        order(p.data, "database", "sqlite", "--original")
+        assert p.sql("SELECT name FROM datacenters") == [("First",)] and "SQLite" in order(p.data, "database")
+    finally:
+        p.finish()
+        shutil.rmtree(d)
+
+
+def test_nothing_changes_if_it_fails(panel, base):
+    a = panel.client()
+    a.initial()
+    panel.sql("INSERT INTO connections(name,type,address,port,\"user\",fingerprint) VALUES('odd','esxi','10.255.255.1',?,'root','x')", "twenty-two")
+    before = content(panel.data + "/panel.db")
+    r = a("database/postgresql", where(base), wait=400)
+    assert "connections.port" in r["error"], r
+    assert content(panel.data + "/panel.db").keys() == before.keys() and a("database")["type"] == "sqlite" and not os.path.exists(panel.data + "/database.json")
+    # with that corrected it can be tried again on the same database
+    panel.sql("UPDATE connections SET port=22")
+    panel.sql("INSERT INTO jobs(id,type,source_id,source,vm,options,demo,state,\"user\",created,home) VALUES('j','migrate',1,'odd','vm','{}',0,'running','x',?,'elsewhere')", time.time())
+    assert "is running" in a("database/postgresql", where(base), wait=400)["error"]
+    panel.sql("DELETE FROM jobs")
+    a("database/postgresql", where(base))
+    assert a("database")["type"] == "postgresql"
+
+
+def test_a_newer_database_is_not_touched(base):
+    p = cf.Panel(sqlite=True)
+    try:
+        p.close()
+        base.move(p.data)
+        assert base.sql("UPDATE settings SET value='99' WHERE key='schema' RETURNING key")
+        assert "newer" in order(p.data, ALLVISOR_PORT=str(p.port), rc=1)
+    finally:
+        p.finish()
+
+
+
+def test_it_finds_its_own_database_in_the_cluster(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(cf.ROOT_DIR)
+    monkeypatch.setenv("ALLVISOR_DATA", str(tmp_path))
+    from app import db, ha
+
+    class Link:
+        def __init__(self, x, *a):
+            self.x = x
+
+        def run(self, order, **k):
+            if self.x["id"] == 1:
+                raise ha.Failure("off")
+            return '7 ipAddress = "10.1.1.7"\n7 ipAddress = "fe80::1"\n9 ipAddress = "10.1.1.9"\n' if "get.guest" in order else "Vmid Name File\n7   web   [d] web/web.vmx   x   vmx-19\n9   data base   [d] db/db.vmx   x   vmx-19\n"
+    monkeypatch.setattr(ha, "link", Link)
+    hosts = [dict(id=1, demo=0), dict(id=2, demo=0)]
+    for host, want in (("10.1.1.9", "data base"), ("10.1.1.8,10.1.1.7:5433", "web"), ("10.1.1.8", None), ("localhost", None)):
+        monkeypatch.setattr(db, "describe", lambda: dict(type="postgresql", host=host, port=5432))
+        assert ha.database_inside(hosts) == want, host

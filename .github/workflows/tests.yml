@@ -1,0 +1,50 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "${{ matrix.python }}"}
+      - run: sudo apt-get update && sudo apt-get install -y slapd ldap-utils openssh-server && sudo systemctl disable --now slapd || true
+      - run: python -m pip install --only-binary=:all: -r requirements.txt pytest httpx
+      # The simulated ESXi hosts need root for their SSH servers
+      - run: sudo "$(which python)" -B -m pytest -q tests
+  postgresql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.13"}
+      - run: sudo apt-get update && sudo apt-get install -y openssh-server postgresql apache2 haproxy nginx && sudo systemctl disable --now apache2 haproxy nginx postgresql || true
+      - run: python -m pip install --only-binary=:all: -r requirements.txt pytest httpx
+      - run: |
+          export ALLVISOR_TEST_PG="$(sudo tests/lab/postgres.sh /var/tmp/pg 5544)"
+          export ALLVISOR_TEST_PG_CUT="$PWD/tests/lab/postgres.sh /var/tmp/pg 5544"
+          sudo -E "$(which python)" -B -m pytest -q tests
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.13"}
+      - run: python -m pip install --only-binary=:all: -r requirements.txt pytest httpx
+      - run: python -B -m pytest -q tests

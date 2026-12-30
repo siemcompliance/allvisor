@@ -1,0 +1,69 @@
+AllVisor License, version 1.0
+
+Copyright (c) 2026 NUTRADELIS S.L. (siemcompliance.com). All rights reserved
+except as granted here.
+
+This is NOT an open source license.
+
+1. Definitions
+   "Software" means AllVisor: its source code, images, documentation and every
+   later version published under this license. "We" means NUTRADELIS S.L.
+   "You" means the person or organization that uses the Software.
+
+2. What you may do, free of charge
+   a) Install, run and use the Software, on any number of computers, for any
+      lawful purpose, including commercial and internal business use.
+   b) Read its source code, to study it and to check its security.
+   c) Make the copies needed for that, including backups.
+   d) Give complete and unchanged copies to others, free of charge, with this
+      license and all its notices.
+   e) Use it to manage systems of your clients as part of your own IT services,
+      as long as you do not charge for the Software itself.
+
+3. What you may not do
+   a) Sell, rent, lease or sublicense the Software, charge for access to it, or
+      include it in a product or service whose value comes mainly from it.
+   b) Change, translate or adapt the Software, or create works based on it.
+      Its own settings, and the settings of your systems, are not changes.
+   c) Distribute a changed version, or parts of the Software separately.
+   d) Remove or alter its copyright, license or trademark notices.
+   e) Use the AllVisor name or logo for another product, or suggest that we
+      endorse you. You may say truthfully that you use AllVisor.
+
+4. Limits of section 3
+   Nothing here restricts rights that the law gives you and that a contract
+   cannot remove. If you send us a correction or a suggestion, you may change
+   your own copy as far as needed to prepare it, and you allow us to use it in
+   the Software, free of charge and without time limit.
+   Where the Software is published on a platform whose terms let its users view
+   and copy ("fork") public repositories inside that platform, those terms apply
+   there, but they grant no other right over the Software.
+
+5. Third-party components
+   The components listed in THIRD-PARTY.md, and those installed with the
+   Software, belong to their authors and keep their own licenses. For them,
+   those licenses prevail over this one, including the right to copy, change,
+   replace or reverse engineer them where they grant it.
+
+6. No warranty
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+   NON-INFRINGEMENT. IT CAN CHANGE, STOP OR DELETE VIRTUAL MACHINES, NETWORKS
+   AND STORAGE. KEEP BACKUPS AND TEST IT FIRST.
+
+7. Limitation of liability
+   TO THE EXTENT THE LAW ALLOWS, WE ARE NOT LIABLE FOR ANY DAMAGE ARISING FROM
+   THE SOFTWARE OR ITS USE, INCLUDING LOSS OF DATA, OF PROFIT OR OF SERVICE.
+   NOTHING HERE EXCLUDES LIABILITY THAT CANNOT BE EXCLUDED BY LAW.
+
+8. End of the license
+   Your rights end if you breach this license and do not correct it within 30
+   days of learning about it. You must then stop using the Software and delete
+   your copies. Sections 5 to 9 remain in force.
+
+9. Law
+   This license is governed by the laws of Spain. Mandatory rules that protect
+   consumers in their own country still apply. If a part is not valid, the rest
+   remains in force.
+
+For any other use, contact us through siemcompliance.com.

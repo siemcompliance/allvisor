@@ -1,0 +1,19 @@
+LICENCES OF THE S3 GATEWAY
+
+This image gathers programs written by other people, each with its own licence. The full texts follow.
+
+  Linux 6.18.71          GPL-2.0, unmodified, configured with image/kernel.config
+  e2fsprogs 1.47.4       GPL-2.0 and others, unmodified (mke2fs and e2fsck, linked with glibc, LGPL-2.1)
+  rclone                 MIT, with the change in rclone/whole-metadata.patch
+  go-nfs                 Apache-2.0, modified: the changed code is in go-nfs/
+  Go and its libraries   BSD, MIT, Apache-2.0 and others, one by one below
+  HashiCorp libraries    MPL-2.0, unmodified: their code is at github.com/hashicorp, in the versions given in go.mod
+
+SOURCE CODE. The source of Linux, e2fsprogs and glibc (2.39-0ubuntu8.14, from Ubuntu), and the scripts that build this very image, are published with AllVisor, in the
+release "gateway-sources" of its repository:
+whoever redistributes it must offer them too. The originals are at
+  https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.71.tar.xz
+  https://git.kernel.org/pub/scm/fs/ext2/e2fsprogs.git (v1.47.4)
+
+The GPL and LGPL licences of those parts prevail over any other condition: nobody can stop you from copying or changing them.
+None of this comes with any warranty.
