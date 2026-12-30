@@ -1,230 +1,165 @@
+<div align="center">
+
+<img src="web/icon.svg" width="88" alt="">
+
 # AllVisor
 
-One web panel for your ESXi hosts and your Proxmox nodes: virtual machines, networks, storage, snapshots, screens, migration and high availability. It runs on your own computer or server and talks to your hosts directly. Nothing goes through a cloud service and there is no telemetry.
+**One web panel for your ESXi hosts and Proxmox nodes.**<br>
+Virtual machines, networks, storage, migration and high availability, on your own server.
 
-Free to use, also at work. The source code is visible, but this is **not** open source software: you may not change it or sell it. See [License](#license).
+<a href="#license"><img src="docs/images/badge-license.svg" height="28" alt="License: free, source visible"></a>
+<a href="#supported-platforms"><img src="docs/images/badge-platforms.svg" height="28" alt="Works with ESXi and Proxmox VE"></a>
+<a href="#quick-start"><img src="docs/images/badge-runs-on.svg" height="28" alt="Runs on Linux, macOS and Docker"></a>
+<a href="SECURITY.md"><img src="docs/images/badge-telemetry.svg" height="28" alt="Telemetry: none"></a>
 
-> **Read this before using it on real servers.** Almost everything that changes a server has been tested only against simulated servers. Look at [What has been tested](#what-has-been-tested), start with something you can afford to lose, and keep backups.
+[Quick start](#quick-start) · [Features](#features) · [Platforms](#supported-platforms) · [Project status](#project-status) · [Documentation](#documentation)
 
-![Overview](docs/overview.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.webp">
+  <img src="docs/images/overview-light.webp" width="900" alt="AllVisor overview: servers connected, running VMs, memory, storage and the latest migration">
+</picture>
 
-## Install
+<sub>All the pictures on this page show the built-in demo, with simulated servers.</sub>
 
-You need Python 3.11 or later, the OpenSSH client and a current browser. AllVisor installs its own libraries the first time, in its data folder.
+</div>
 
-| System | How to start it |
-|---|---|
-| macOS | Double-click `start.command`. If macOS blocks it, open Terminal, type `bash `, drag the file into the window and press Return |
-| Windows 10, 11, Server 2019 or later | Install [Python](https://www.python.org/downloads/), then double-click `start.cmd` |
-| Linux | `./start.sh`. On Debian or Ubuntu, first `sudo apt install python3-venv openssh-client` |
+> [!WARNING]
+> **Almost everything that changes a server has been tested only against simulated servers.** See the [project status](#project-status) before using AllVisor on real ones, start with something you can afford to lose, and keep backups.
 
-Then:
+## Features
 
-1. Accept the certificate if your system asks. It is valid only for `localhost` on that computer. On Linux the browser shows a warning the first time.
-2. The browser opens. On a computer without one, open the link shown in the window.
-3. Create the administrator account and add a second factor: a passkey (fingerprint, face, PIN) or a code app. Save the recovery codes.
-4. Try it without any server: **Try it with the demo** creates simulated hosts. The demo needs Linux, macOS or WSL.
+| Feature | What it does |
+|:---|:---|
+| **Virtual machines** | Create, change, start and stop them, take snapshots and open their screen in the browser |
+| **Linux, ready to use** | A new VM with Ubuntu, Debian, Rocky, AlmaLinux, CentOS Stream, Fedora or openSUSE already installed, with its user, IP and disks |
+| **Migration** | Move a running VM between two ESXi hosts with a pause of seconds, and see the expected pause first |
+| **High availability** | If an ESXi host fails, restart its VMs on another one of the cluster. You approve it, or it is automatic |
+| **Networks and storage** | Switches, bridges, VLANs, bonds, iSCSI, Fibre Channel, NFS and local disks. You see every step and command before it is applied |
+| **S3 buckets** | Use a bucket as NFS storage for ISO files, templates and backups |
+| **AI assistants** | An MCP server for Claude Code and other clients. The assistant proposes; a person approves the exact plan |
+| **Access control** | Passkeys and code apps, three roles, LDAP and Active Directory, and a log of everything that is done |
+| **Your infrastructure** | No cloud service and no telemetry. SQLite by default, or PostgreSQL with several copies of the panel at once |
 
-The panel listens only on your computer, at `https://localhost:8701`.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/inventory-dark.webp">
+        <img src="docs/images/inventory-light.webp" alt="Inventory tree with datacenter, cluster, servers and VMs">
+      </picture>
+      <p><b>Inventory.</b> ESXi and Proxmox in a single tree.</p>
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/migration-dark.webp">
+        <img src="docs/images/migration-light.webp" alt="Finished migration with its measured downtime">
+      </picture>
+      <p><b>Migration.</b> The pause, measured step by step.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/ha-dark.webp">
+        <img src="docs/images/ha-light.webp" alt="High availability of a cluster with its requirements checked">
+      </picture>
+      <p><b>High availability.</b> What it needs, checked all the time.</p>
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/ai-dark.webp">
+        <img src="docs/images/ai-light.webp" alt="Plan proposed by an AI assistant, waiting for approval">
+      </picture>
+      <p><b>AI assistants.</b> By default, nothing is done until you approve the plan.</p>
+    </td>
+  </tr>
+</table>
 
-### Keep it always on
+## Quick start
 
-High availability and the gateway alerts only work while the panel runs. To start it with the computer:
-
-```
-./start.sh service install        (Windows: start.cmd service install)
-./start.sh service remove
-```
-
-Start it once by hand first, to create your account. It uses systemd on Linux, launchd on macOS and the task scheduler on Windows. On macOS and Windows it starts when you sign in.
+You can try all of this without any server: after creating your account, choose **Try the demonstration**.
 
 ### With Docker
 
-There is an image for servers with x86-64 or ARM: [siemcompliance/allvisor](https://hub.docker.com/r/siemcompliance/allvisor). It runs without privileges, and the database is decided by a YAML file of yours that AllVisor only reads. How to install it, open it to your network, update it and bring an existing installation: [AllVisor with Docker](docs/docker.md).
+You need Docker Engine 24 or later with Compose.
 
-### Update
-
-Close the panel, put the new files in the same folder and start it again. Your data is in another folder and is kept. If it runs as a service: `service remove`, replace the files, `service install`. After updating you cannot go back to the earlier version with the same data, so copy the data folder first. With several copies, close them all before updating: 1.2.0 changes the tables.
-
-### Open it to your network
-
-Use the certificate of your own domain. Write this in `~/.allvisor/allvisor.env`, one per line:
-
-```
-ALLVISOR_CERT=/etc/allvisor/cert.pem
-ALLVISOR_TLS_KEY=/etc/allvisor/key.pem
-ALLVISOR_ORIGIN=https://panel.example.com
-ALLVISOR_LISTEN=0.0.0.0
-ALLVISOR_PORT=443
-ALLVISOR_HTTP_PORT=80
+```sh
+git clone --depth 1 https://github.com/siemcompliance/allvisor.git
+cp -r allvisor/deploy/docker ~/allvisor-docker && cd ~/allvisor-docker
+chmod 700 . && cp env.example .env
+echo "type: sqlite" > config/database.yaml && touch secrets/database_password
+chmod 644 config/database.yaml secrets/database_password
+docker volume create allvisor-data
+docker compose up -d --wait && docker compose logs allvisor
 ```
 
-`ALLVISOR_CERT` holds the certificate and its intermediates, in PEM. The key goes without a password. Restart the panel after renewing the certificate. Passkeys belong to the name of the site, so those registered on `localhost` do not work on another name.
+Open the link it shows. To use PostgreSQL, open it to your network or update it, see [AllVisor with Docker](docs/docker.md).
 
-### PostgreSQL and high availability of the panel itself
+### Without Docker
 
-The data is kept in a file, with nothing else to install. If you prefer, it can be moved to PostgreSQL, and back, from **Database**. With PostgreSQL, several copies of the panel can work at the same time behind Apache, HAProxy, nginx or another balancer: if one fails, people go on in another without signing in again, and only one at a time acts on each server.
+You need Python 3.11 or later and the OpenSSH client. Download the repository and start it:
 
-How to do it, with sample configurations: [PostgreSQL and several copies](docs/postgresql-and-copies.md). The connection can also be [written in a YAML file](docs/postgresql-and-copies.md#set-the-database-from-a-file).
-
-### Other settings
-
-`ALLVISOR_DATA` (environment only) chooses another data folder. `./start.sh busy` says if something is under way, before stopping the panel.
-
-If someone loses the second factor and the recovery codes: `./start.sh reset-2fa USER`.
-
-## What has been tested
-
-| Function | Status |
+| System | How to start it |
 |---|---|
-| Accounts, roles, passkeys, code apps, recovery codes, activity log | Tested |
-| Moving the data to PostgreSQL and back | Tested with PostgreSQL 16 |
-| Docker | The image really starts, is recreated in the middle of a migration, loses its data and recovers it, with SQLite and PostgreSQL 17, on x86-64. On ARM only the start has been tested, emulated |
-| Two copies at once behind a balancer | Tested with Apache 2.4, HAProxy and nginx, stopping and freezing copies in the middle of changes, migrations and restarts of VMs. Servers are simulated |
-| LDAP and Active Directory | Tested with OpenLDAP. Active Directory not verified |
-| Reading a Proxmox VE 9 | Used on a real one |
-| Preparing access and reading an ESXi host | Used on a real one |
-| Networks, storage, NICs, VMs, snapshots and screen, on ESXi and Proxmox | Simulated servers only |
-| Linux ready to use | All the systems of the list really start in QEMU, with their user, fixed IP and disks. Hosts are simulated |
-| AI assistants | Tested, also with Claude Code and with two copies behind a balancer. Servers are simulated |
-| Moving a running VM between two ESXi hosts | Simulated servers only |
-| High availability between ESXi hosts | Simulated servers and controllers only |
-| S3 buckets as storage | The gateway VM really boots in QEMU, with a local S3. Hosts are simulated |
-| Linux | All the automated tests pass |
-| macOS | The automated tests that apply to it pass, on an Intel Mac |
-| Windows | Written for it, **not yet verified** |
-| Starting with the computer, as a service | Written for the three systems, **not yet verified** |
+| Linux | `./start.sh`. On Debian or Ubuntu, first `sudo apt install python3-venv openssh-client` |
+| macOS | Double-click `start.command` |
+| Windows | Install [Python](https://www.python.org/downloads/), then double-click `start.cmd`. Only [partly tested](docs/testing.md), and the demo needs WSL |
 
-It has not been audited by anyone outside the project.
+The browser opens at `https://localhost:8701`. More in [Install](docs/install.md).
 
-## Connect your servers
+## Supported platforms
 
-**Connections > Add server.** In **Automatic** mode the panel prepares the host with its root password. First you see the identity of the server and the list of changes.
+| | VMware ESXi | Proxmox VE |
+|---|:---:|:---:|
+| Inventory, VMs, snapshots and screen | ✅ | ✅ |
+| Linux, ready to use | ✅ | ✅ 8.4 or later |
+| Networks and storage | ✅ | ✅ |
+| Move a running VM | ✅ between ESXi hosts | Not from AllVisor |
+| High availability | ✅ | Use Proxmox's own |
 
-| Server | What changes on it |
-|---|---|
-| ESXi | Adds the panel's public key to root's SSH keys. The others are not touched |
-| Proxmox | Creates the user `panel@pve` without a password, gives it `PVEAuditor` on `/` and creates a read-only token |
+A tick means that the function exists, not that it has been tested on real servers. Free editions of ESXi keep the limits set by their maker.
 
-- **The root password** is used once. It is not stored and does not appear in logs, processes or errors.
-- **Proxmox second factor:** the panel asks for the code. Hardware keys and Duo do not work here; use the manual mode.
-- **SSH off on ESXi:** the panel tries to turn it on. If the host does not allow it, do it on its web page: Host > Actions > Services > Enable Secure Shell (SSH).
-- **Prepare access** repeats the preparation. On Proxmox it makes a new token, so grant the write permissions again.
-- **Remove** can also withdraw the key or the token from the server.
-- **Manual:** the panel gives you the command for ESXi, or asks for a Proxmox token you created.
+**Planned, not available yet:** Hyper-V, XCP-ng and XenServer, KVM (libvirt), Nutanix AHV, oVirt, KubeVirt and vCenter.
 
-The Proxmox token only reads until you extend it. **Grant write permissions** shows exactly which ones are needed, and **Permissions** withdraws them.
+## Project status
 
-AllVisor does not go around any licence of your hypervisor. Free editions of ESXi keep the limits set by their maker.
+AllVisor is young. This is how far each part has been tested:
 
-## Inventory
+| Level | What |
+|:---|:---|
+| **Used on real servers** | Reading a Proxmox VE 9. Preparing access to an ESXi host and reading it |
+| **Tested** | Accounts, passkeys and roles, PostgreSQL, OpenLDAP and the Docker image on x86-64. On Windows, starting the panel and signing in |
+| **Simulated servers only** | Every change to VMs, networks and storage, migration, high availability, S3 buckets and what AI assistants ask for |
+| **Not yet verified** | Active Directory, starting with the computer as a service, and managing servers from Windows |
 
-A tree of datacenter, cluster, server and VM, with other views for VMs, storage and networks. Datacenters and clusters belong to the panel: moving a server changes nothing on it. A cluster does not mix ESXi and Proxmox.
+Nobody outside the project has audited it. The full list is in [What has been tested](docs/testing.md).
 
-## Virtual machines
+## Documentation
 
-| What | Who |
-|---|---|
-| Power on, shut down, restart, suspend, take snapshots, open the screen | Operator |
-| Cut the power, hard reset | Operator, with second factor |
-| Create, delete and change VMs, go back to a snapshot or delete it | Administrator, with second factor |
+| Guide | What it covers |
+|:---|:---|
+| [Install](docs/install.md) | Start it, keep it always on, update it and open it to your network |
+| [Docker](docs/docker.md) | Compose, the database file, updates and several copies |
+| [Using AllVisor](docs/guide.md) | Connect servers, VMs, networks, storage, migration, S3 and high availability |
+| [PostgreSQL and several copies](docs/postgresql-and-copies.md) | Keep the panel available when one copy fails |
+| [AI assistants](docs/ai-assistants.md) | Turn on MCP, choose the rules and connect a client |
+| [Security](SECURITY.md) | How it is protected, what you should know and how to report a problem |
 
-- **Shut down** asks the VM: it needs VMware Tools or the QEMU agent.
-- **On ESXi the VM must be off** to change its settings. The panel keeps a copy of its `.vmx` file next to it. Creating VMs needs ESXi 7 or later.
-- **Removing a disk** keeps its file. **Deleting a VM** deletes its disks: there is no bin, and you must type its name.
-- **The screen** always goes through the panel. Your browser never receives the server's credentials.
+Something does not work? [Open an issue](https://github.com/siemcompliance/allvisor/issues). For security problems, [report them in private](SECURITY.md#report-a-problem).
 
-### Linux, ready to use
+## From the same makers
 
-**New VM > Linux, ready to use** creates a VM with the system already installed: no ISO, no questions. You choose CPU, memory, disks, network, fixed IP or DHCP, user, and password or SSH key.
+Separate products, not part of AllVisor:
 
-- **Systems:** Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, Rocky Linux 9 and 10, AlmaLinux 9 and 10, CentOS Stream 9 and 10, Fedora 45 and openSUSE Leap 16.1, for x86-64. All of them can be used without buying a license.
-- **Processor:** the ones numbered 10 need AVX2 (Intel from 2013, AMD from 2015).
-- **The image** is downloaded from its maker the first time and compared with its published checksum. The panel needs internet for that. The images are kept in `images`, in the data folder.
-- **How it works.** The VM starts once with a CD that holds its configuration, powers itself off, the panel deletes the CD, and it starts again.
-- **The password** is stored nowhere in the panel. The CD carries only its hash. If the panel makes it up, it is shown once.
-- **Extra disks** are formatted and mounted in the folder you say. Only new disks.
-- **On Proxmox** it needs version 8.4 or later. If you granted the write permissions with an earlier AllVisor, grant them again.
-
-The IP and the user are set while creating the VM. The panel cannot change them later: do it inside the VM. Systems that need a license, like Windows or Red Hat Enterprise Linux, are installed by hand from their ISO, on the screen.
-
-Not available: changing a running ESXi VM, cloning, templates, uploading ISO files, creating containers, device passthrough.
-
-## Networks and storage
-
-Only an administrator with a second factor can change them. Before applying, you see the steps and the exact commands.
-
-| | ESXi | Proxmox |
-|---|---|---|
-| Network | NICs, standard switches, active and standby NICs, MTU, port groups, VLAN, host interfaces | Bridges, bonds, VLAN, NICs |
-| Storage | iSCSI and Fibre Channel LUNs, local disks, NFS 3 and 4.1 | iSCSI LUNs with LVM, local disks (LVM-Thin or folder), NFS |
-
-- **Before formatting**, the panel reads the disk. It refuses boot disks, disks in use and disks with partitions or data, and asks you to type the end of its identifier. On ESXi it reads samples, not the whole disk: check the identifier on the array too.
-- **If a network change cuts an ESXi host off**, the host undoes it by itself in a minute, unless it restarts just then.
-- **On Proxmox** the network that carries the management IP cannot be touched.
-- **With high availability on**, turn it off before changing anything that may cut the network or remove a datastore.
-
-Not available: creating LUNs inside the array, distributed switches, iSCSI port binding, CHAP on Proxmox, growing datastores, changing the management IP.
-
-## Move a running VM
-
-Between two ESXi hosts, with a pause of seconds. Almost everything is copied beforehand; if both see the same datastore, the disk is not copied. If it fails, the VM goes back to the source. The target CPU must be compatible. With local disks the data goes through the panel's computer, so use a cable or install the panel near the hosts.
-
-ESXi to Proxmox is not available.
-
-## S3 buckets
-
-The panel creates a small VM (2 vCPU, 1 GB of RAM) that publishes a bucket from Amazon S3, MinIO or another compatible service over NFS, only for the hosts you choose.
-
-- **For** ISO files, templates and backups. **Not** for disks of running VMs.
-- **What you copy is saved first on the VM's disk and uploaded later.** If you delete the VM before that, it is lost: the panel refuses while something is pending unless you accept it.
-- **The secret key** stays inside that VM, unencrypted. Use one limited to that bucket; the wizard shows the smallest policy.
-- **Only one gateway should write** in each folder of the bucket.
-
-## High availability
-
-If an ESXi host fails, its VMs are restarted on another one of the same cluster. They start from zero: what was in memory is lost. It is off until you turn it on in **Inventory > your cluster > High availability**.
-
-| Mode | What it does |
-|---|---|
-| Warn and ask | Detects the failure and prepares the distribution. You decide |
-| Automatic | Powers the failed host off through its management controller and, once that is confirmed, starts its VMs |
-
-It needs two or more ESXi hosts and a datastore they all see. Automatic mode also needs a Redfish controller (iDRAC, iLO or similar) on each server.
-
-**So that a VM never runs in two places,** losing sight of a host is not taken as proof that it failed. The panel also asks the other hosts and looks at a heartbeat each host writes on the shared datastore, in the `.panel-ha` folder. If anything says it is still on, nothing is touched. If power-off cannot be confirmed, a person decides.
-
-- It only watches while the panel is running. Install it on an always-on computer that is not a VM of that same cluster, and the same goes for PostgreSQL if you use it. Several copies of the panel [cover each other](docs/postgresql-and-copies.md).
-- A server without any power has no controller either, so the panel asks even in automatic mode.
-- Alerts appear only inside the panel.
-- Do not use it on a cluster that already has vSphere HA. Between Proxmox nodes, use Proxmox's own.
-- Put a server in **Maintenance** before restarting it yourself.
-
-## AI assistants
-
-An assistant that speaks MCP can ask the panel for anything the panel can do, in your words. It reads and proposes; a person approves the exact plan in the panel. Off until an administrator turns it on. See [AI assistants](docs/ai-assistants.md).
-
-## Your data
-
-Everything is in `~/.allvisor` (Windows: `%USERPROFILE%\.allvisor`): the database, the certificate, the logs and `master-key`, which encrypts the saved credentials. Whoever can read that folder can decrypt them, so encrypt the computer's disk and do not put the folder in a synced drive. Include `master-key` in your backups: without it the credentials cannot be recovered.
-
-If you moved the data to PostgreSQL, the database is there, but `master-key` is still only in this folder. Keep its backup apart from the ones of the database.
-
-See [SECURITY.md](SECURITY.md) for how it is protected and how to report a problem.
-
-## Tests
-
-```
-python -m pip install -r requirements.txt pytest httpx
-python -m pytest tests
-```
-
-Some need Linux with root, `slapd` or QEMU, and are skipped without them. To run them on PostgreSQL, and the ones with several copies: `export ALLVISOR_TEST_PG="$(tests/lab/postgres.sh /var/tmp/pg 5544)"`.
+- [BackupVM](https://www.backupcompliance.com/en/): backups of virtual machines, with automated restore tests.
+- [HighAvailabilityData](https://www.highavailabilitydata.com/?lang=en): high availability for databases.
+- [SIEM Compliance](https://www.siemcompliance.com/?lang=en): a SIEM on your own server.
+- [SIEM Compliance PAM](https://www.siemcompliance.com/productos/pam/?lang=en): privileged access management.
 
 ## License
 
-AllVisor is free for people and companies. You may not sell it, offer it as a paid service or distribute changed versions. The exact terms are in [LICENSE](LICENSE). Copyright © 2026 NUTRADELIS S.L., [siemcompliance.com](https://siemcompliance.com).
+**AllVisor is free for people and companies, but it is not open source.** You can read the code and use it at work. You may not sell it, offer it as a paid service or distribute changed versions. The exact terms are in [LICENSE](LICENSE).
 
-Third-party components keep their own licences, listed in [THIRD-PARTY.md](THIRD-PARTY.md).
+Copyright © 2026 NUTRADELIS S.L., [siemcompliance.com](https://siemcompliance.com). Third-party components keep their own licenses, listed in [THIRD-PARTY.md](THIRD-PARTY.md).
 
-AllVisor is an independent product. It is not affiliated with, sponsored or endorsed by Broadcom, Proxmox Server Solutions, Amazon, Microsoft or Apple. VMware, ESXi, vSphere and VMware Tools are trademarks of Broadcom. Proxmox is a registered trademark of Proxmox Server Solutions GmbH. Other names belong to their owners and are used only to say what AllVisor works with.
+<sub>AllVisor is an independent product. It is not affiliated with, sponsored or endorsed by Broadcom, Proxmox Server Solutions, Amazon, Microsoft or Apple. VMware, ESXi, vSphere and VMware Tools are trademarks of Broadcom. Proxmox is a registered trademark of Proxmox Server Solutions GmbH. Other names belong to their owners and are used only to say what AllVisor works with.</sub>
