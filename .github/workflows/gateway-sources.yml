@@ -1,0 +1,30 @@
+# Publishes the source code of the GPL and LGPL programs inside app/image/s3-gateway.iso, as a release of this repository.
+# By hand, and only when that image changes its versions: Actions > Sources of the S3 gateway image > Run workflow
+name: Sources of the S3 gateway image
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download and check
+        run: |
+          mkdir sources && cd sources
+          U=http://archive.ubuntu.com/ubuntu/pool/main
+          curl -fsSLO https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.71.tar.xz
+          curl -fsSL -o e2fsprogs-1.47.4.tar.gz $U/e/e2fsprogs/e2fsprogs_1.47.4.orig.tar.gz
+          for f in glibc_2.39.orig.tar.xz glibc_2.39-0ubuntu8.14.debian.tar.xz glibc_2.39-0ubuntu8.14.dsc; do
+            curl -fsSLO "$U/g/glibc/$f" || curl -fsSLO "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/glibc/2.39-0ubuntu8.14/$f"
+          done
+          cp ../gateway/image/sources.sha256 SHA256SUMS
+          sha256sum -c --strict SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create gateway-sources sources/* --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "Sources of the S3 gateway image" \
+            --notes "Source code of the free programs inside app/image/s3-gateway.iso: Linux 6.18.71 and e2fsprogs 1.47.4, unmodified (GPL-2.0), and glibc 2.39-0ubuntu8.14 from Ubuntu (LGPL-2.1). The kernel configuration and the scripts that build the image are in gateway/image. This is not a version of AllVisor."
