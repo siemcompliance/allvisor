@@ -12,3 +12,5 @@ password_file: /run/secrets/database_password
 # How the server is recognized. Nothing is needed if a public authority signed its certificate. If not, one of these:
 #ca_file: postgres-ca.pem   # your authority, in this same folder. Or "ca: |" with the PEM below
 #fingerprint: "…"           # exactly that certificate, by its SHA-256
+# Or nothing is encrypted, if PostgreSQL has no "ssl". Only on a closed network: whoever sees it can read and change the data
+#sslmode: disable

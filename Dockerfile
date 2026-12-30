@@ -39,5 +39,5 @@ ENTRYPOINT ["tini", "--", "python", "-m", "app"]
 LABEL org.opencontainers.image.title="AllVisor" \
       org.opencontainers.image.description="One panel for ESXi and Proxmox" \
       org.opencontainers.image.vendor="NUTRADELIS S.L." \
-      org.opencontainers.image.version="1.3.0" \
+      org.opencontainers.image.version="1.3.1" \
       org.opencontainers.image.licenses="LicenseRef-AllVisor"

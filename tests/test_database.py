@@ -2,9 +2,12 @@
 import hashlib
 import json
 import os
+import select
 import shutil
 import signal
+import socket
 import sqlite3
+import ssl
 import stat
 import subprocess
 import sys
@@ -260,3 +263,106 @@ def test_a_computer_frozen_while_writing_does_not_stop_the_others(base):
         assert "The connection with PostgreSQL was lost" in p.communicate(timeout=20)[1]      # what it was writing is not kept
     finally:
         p.kill()
+
+
+class WithoutSSL:
+    """A PostgreSQL that has no "ssl", in 127.0.0.2, which does not count as this computer: it says no to encryption and, inside, talks to the real one."""
+    def __init__(self):
+        self.s, self.asked, self.plain = socket.create_server(("127.0.0.2", 0)), 0, 0
+        self.port = self.s.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                x = self.s.accept()[0]
+            except OSError:
+                return
+            threading.Thread(target=self.serve, args=(x,), daemon=True).start()
+
+    def serve(self, x):
+        with x:
+            first = x.recv(8, socket.MSG_WAITALL)
+            if first == ASK_SSL:
+                self.asked += 1
+                x.sendall(b"N")
+                first = x.recv(8, socket.MSG_WAITALL)
+            if not first:
+                return
+            self.plain += 1
+            y = socket.create_connection((cf.PG["host"], cf.PG["port"]))
+            y.sendall(ASK_SSL)
+            assert y.recv(1) == b"S"
+            c = ssl.create_default_context(cafile=cf.PG["ca"])
+            c.verify_flags &= ~ssl.VERIFY_X509_STRICT
+            with c.wrap_socket(y, server_hostname=cf.PG["host"]) as y:
+                y.sendall(first)
+                x.setblocking(False)
+                y.setblocking(False)
+                while True:
+                    select.select([x, y], [], [], 1)
+                    for a, b in ((x, y), (y, x)):
+                        try:
+                            while t := a.recv(65536):
+                                b.setblocking(True)
+                                b.sendall(t)
+                                b.setblocking(False)
+                            return
+                        except (BlockingIOError, ssl.SSLWantReadError):
+                            pass
+                        except OSError:
+                            return
+
+
+ASK_SSL = b"\0\0\0\x08\x04\xd2\x16\x2f"
+
+
+def test_without_ssl_only_if_asked(base):
+    w = WithoutSSL()
+    url, pw = f"postgresql://{cf.PG['user']}@127.0.0.2:{w.port}/{base.name}", cf.PG["password"] + "\n"
+    p = cf.Panel(sqlite=True)
+    try:
+        c = p.client()
+        c.initial()
+        o = where(base, host="127.0.0.2", port=w.port, ca="")
+        r = c("database/test", o, wait=400)["error"]
+        assert "encrypted" in r and "sslmode=disable" in r and w.asked and not w.plain, r
+        for m in ("prefer", "allow", "x"):
+            assert "can only be disable" in c("database/test", dict(o, sslmode=m), wait=400)["error"]
+        assert "encrypted" in c("database/test", dict(o, sslmode="require"), wait=400)["error"]
+        assert "no certificate" in c("database/test", dict(o, sslmode="disable", ca=where(base)["ca"]), wait=400)["error"]
+        assert not w.plain
+        r = c("database/test", dict(o, sslmode="disable"))
+        assert r["empty"] and r["clear"] and w.plain
+        p.close()
+        assert "sslmode=disable" in order(p.data, "database", "postgresql", url, input=pw, rc=1)
+        assert "Only sslmode" in order(p.data, "database", "postgresql", url + "?ssl=no", input=pw, rc=1)
+        assert "can only be" in order(p.data, "database", "postgresql", url + "?sslmode=", input=pw, rc=1)
+        assert "SQLite" in order(p.data, "database")
+        r = order(p.data, "database", "postgresql", url + "?sslmode=disable", input=pw)
+        assert "NOT encrypted" in r and "Done" in r, r
+        p.start_up()        # it remembers it, and reminds of it
+        assert "NOT encrypted" in open(p.data + ".log").read()
+        d = p.client()
+        d.seed, d.used_at = c.seed, c.used_at
+        d("enter", dict(name="BOSS", password=cf.PASSWORD))
+        d("second_factor", dict(code=d.code()))
+        v = d("database")
+        assert v["type"] == "postgresql" and v["clear"] and v["verified"] == "none" and cf.PG["password"] not in json.dumps(v)
+        # and the other computers that join do the same
+        p.close()
+        with open(p.data + "/database.yaml", "w") as h:
+            h.write(f"host: 127.0.0.2\nport: {w.port}\ndatabase: {base.name}\nuser: {cf.PG['user']}\npassword: '{cf.PG['password'].replace(chr(39), chr(39) * 2)}'\nsslmode: disable\n")
+        e = tempfile.mkdtemp(prefix="panel-", dir="/tmp")
+        shutil.copy(p.data + "/master-key", e)
+        assert f"127.0.0.2:{w.port}" in order(e, "database", ALLVISOR_DATABASE_FILE=p.data + "/database.yaml")
+        shutil.rmtree(e)
+        t = p.data + "/x.invite"
+        phrase = next(l.strip() for l in order(p.data, "database", "invite", t).splitlines() if l.count("-") == 4 and " " not in l.strip())
+        e = tempfile.mkdtemp(prefix="panel-", dir="/tmp")
+        order(e, "join", t, input=phrase + "\n")
+        assert json.load(open(e + "/database.json"))["sslmode"] == "disable"
+        shutil.rmtree(e)
+    finally:
+        p.finish()
+        w.s.close()

@@ -27,7 +27,7 @@ cp database.example.yaml config/database.yaml
 
 | You want | What to write |
 |---|---|
-| Your own PostgreSQL 12 or later | Its address, database and user in `config/database.yaml`, and the password in `secrets/database_password`. It must have `ssl` on and an empty database that belongs to that user |
+| Your own PostgreSQL 12 or later | Its address, database and user in `config/database.yaml`, and the password in `secrets/database_password`. It must have an empty database that belongs to that user, and `ssl` on. [Without `ssl`](postgresql-and-copies.md#without-ssl), add the line `sslmode: disable` |
 | A PostgreSQL that comes with it | See [below](#a-postgresql-that-comes-with-it) |
 | No PostgreSQL, a single copy | Only the line `type: sqlite`. Leave `secrets/database_password` empty, but it must exist |
 
@@ -125,7 +125,7 @@ What it cannot avoid is `docker kill`, a power cut or restarting the computer: t
 
 In both cases the panel shows the last known step when it opens again, repeats nothing, and asks a person to look before migrating that VM again.
 
-To update, read the release notes, write the new version in `.env` (`ALLVISOR_IMAGE=siemcompliance/allvisor:1.3.0`), make a backup and run:
+To update, read the release notes, write the new version in `.env` (`ALLVISOR_IMAGE=siemcompliance/allvisor:1.3.1`), make a backup and run:
 
 ```
 docker compose pull && docker compose up -d
@@ -165,7 +165,7 @@ Your accounts, servers, clusters and log go with it. **Close the old panel first
 2. Copy the data folder to the volume, on the computer where it is:
 
    ```
-   docker run --rm -u 0 -v ~/.allvisor:/from:ro -v allvisor-data:/to --entrypoint sh siemcompliance/allvisor:1.3.0 \
+   docker run --rm -u 0 -v ~/.allvisor:/from:ro -v allvisor-data:/to --entrypoint sh siemcompliance/allvisor:1.3.1 \
      -c 'cd /from && tar c --exclude=./venv --exclude=./allvisor.env . | tar x -C /to && chown -R 10001:10001 /to'
    ```
 

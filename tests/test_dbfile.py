@@ -44,7 +44,7 @@ def test_what_the_file_may_say(box):
            GOOD + "password: a\npasword_file: b\n": "line 5: that setting is not known", GOOD + "password: a\npassword: b\n": "repeated",
            GOOD + "password: Secr3t #1\n": "starts a comment", GOOD + "password: @Secr3t\n": "not valid YAML, line 4", GOOD + "password: [Secr3t]\n": "single value",
            GOOD + "password: a\npassword_file: pw\n": "cannot be used together", GOOD + "password_file: none\n": "does not exist", GOOD + "password: a\nport: x\n": "port",
-           GOOD + "password: a\nca: x\n": "PEM", GOOD + "password: a\nfingerprint: 12:34\n": "64", "type: mysql\n": "postgresql or sqlite", "type: sqlite\nhost: x\n": "nothing else",
+           GOOD + "password: a\nca: x\n": "PEM", GOOD + "password: a\nfingerprint: 12:34\n": "64", GOOD + "password: a\nsslmode: prefer\n": "can only be disable", GOOD + "password: a\nsslmode: disable\nca_file: pw\n": "no certificate to check", "type: mysql\n": "postgresql or sqlite", "type: sqlite\nhost: x\n": "nothing else",
            GOOD + "password: !!python/object/apply:os.system ['echo Secr3t']\n": "single value"}
     for t, why in bad.items():
         r = says(box, t, 1)

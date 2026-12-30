@@ -13,7 +13,7 @@ import re
 import secrets
 import sys
 import time
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qsl, unquote, urlparse
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -173,7 +173,7 @@ def test(o):
         v = e.server()
         if int(re.match(r"\d+", v)[0]) < 12:
             raise Failed(f"PostgreSQL {v} is too old: version 12 or later is needed.")
-        return dict(version=v, empty=e.empty())
+        return dict(version=v, empty=e.empty(), clear=postgres.in_the_clear(e.o))
     finally:
         e.close()
 
@@ -198,7 +198,7 @@ def to_postgres(o, who, address=None, say=lambda *x: None):
         db.prepare_engine(b)
         count = copy(a, b, say)
         with b.transaction(True) as c:
-            db.audit(c, who, address, "Data moved to PostgreSQL", f"{o['host']}, database {o['database']}. {sum(count.values())} rows, checked one by one. The original stays in {db.sqlite_file()}")
+            db.audit(c, who, address, "Data moved to PostgreSQL", f"{o['host']}, database {o['database']}. {sum(count.values())} rows, checked one by one. The original stays in {db.sqlite_file()}" + (". Without encryption, as asked" if postgres.in_the_clear(o) else ""))
         _switch(b, lambda: dbfile.PATH or postgres.save(o))
         if copies.me.id:
             copies.sign_in()
@@ -307,6 +307,7 @@ HELP = """python -m app database                                        where th
 python -m app database postgresql postgresql://USER@HOST:5432/DATABASE   move it to PostgreSQL. It asks for the password
       --ca FILE              authority that signed the server's certificate (PEM)
       --fingerprint SHA256   or accept exactly that certificate
+      if PostgreSQL has no "ssl", on a closed network, end the address with ?sslmode=disable and put it between quotes
 python -m app database move                                   if a YAML file says which database to use: take the data of this folder to it
 python -m app database sqlite                                 bring it back to a file, with today's data
 python -m app database sqlite --original                      go back to the file from before moving, as it was that day
@@ -400,6 +401,10 @@ def _console(args):
             raise SystemExit("The address must look like postgresql://USER@HOST:5432/DATABASE")
         if u.password:
             raise SystemExit("Do not put the password in the command: other users of this computer could see it. It is asked for.")
+        for k, v in parse_qsl(u.query, keep_blank_values=True):
+            if k != "sslmode":
+                raise SystemExit(f"\"{k}\" cannot be used in the address. Only sslmode can.")
+            o[k] = v or "empty"
         rest = args[3:]
         while rest:
             if rest[0] == "--ca" and len(rest) > 1:
@@ -411,6 +416,8 @@ def _console(args):
             rest = rest[2:]
         host = u.netloc.rsplit("@", 1)[1]
         o.update(host=host, database=unquote(u.path[1:]), user=unquote(u.username), password=_password())
+        if postgres.in_the_clear(postgres.check(o)):
+            print(f"WARNING. {postgres.CLEAR}")
         _closed()
         db.init()
         copies.me.home = copies._home()
