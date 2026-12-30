@@ -316,7 +316,7 @@ python -m app database invite FILE                            create the file wi
 def _password():
     p = os.environ.get("ALLVISOR_DATABASE_PASSWORD")
     if p is None:
-        p = getpass.getpass("Password of the PostgreSQL user: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
+        p = getpass.getpass("Password of the PostgreSQL user: ") if system.terminal(sys.stdin) else sys.stdin.readline().rstrip("\n")
     return p
 
 
@@ -371,7 +371,7 @@ def _console(args):
         if len(args) != 2:
             raise SystemExit("python -m app join FILE")
         _closed()
-        phrase = os.environ.get("ALLVISOR_JOIN_PHRASE") or (getpass.getpass("Phrase of the invitation: ") if sys.stdin.isatty() else sys.stdin.readline().strip())
+        phrase = os.environ.get("ALLVISOR_JOIN_PHRASE") or (getpass.getpass("Phrase of the invitation: ") if system.terminal(sys.stdin) else sys.stdin.readline().strip())
         origin = join(open(args[1], encoding="utf-8").read(), phrase)
         print(f"Done. This computer now shares the data with the others. Delete {args[1]}.\nAll the copies must have ALLVISOR_ORIGIN={origin} and, if there is a balancer, ALLVISOR_PROXIES.")
         return
