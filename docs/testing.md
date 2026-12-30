@@ -19,7 +19,7 @@ Almost everything that changes a server has been tested only against simulated s
 | S3 buckets as storage | The gateway VM really boots in QEMU, with a local S3. Hosts are simulated |
 | Linux | All the automated tests pass |
 | macOS | The automated tests that apply to it pass, on an Intel Mac |
-| Windows | Written for it, **not yet verified** |
+| Windows | Tested with Python 3.13: starting the panel, accounts, second factor, passkeys, roles, certificates and importing the data of an earlier panel. **Not yet verified:** `start.cmd`, connecting to servers and migrations |
 | Starting with the computer, as a service | Written for the three systems, **not yet verified** |
 
 It has not been audited by anyone outside the project.

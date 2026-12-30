@@ -103,7 +103,7 @@ You need Python 3.11 or later and the OpenSSH client. Download the repository an
 |---|---|
 | Linux | `./start.sh`. On Debian or Ubuntu, first `sudo apt install python3-venv openssh-client` |
 | macOS | Double-click `start.command` |
-| Windows | Double-click `start.cmd`. Not yet verified, and the demo needs WSL |
+| Windows | Install [Python](https://www.python.org/downloads/), then double-click `start.cmd`. Only [partly tested](docs/testing.md), and the demo needs WSL |
 
 The browser opens at `https://localhost:8701`. More in [Install](docs/install.md).
 
@@ -128,9 +128,9 @@ AllVisor is young. This is how far each part has been tested:
 | Level | What |
 |:---|:---|
 | **Used on real servers** | Reading a Proxmox VE 9. Preparing access to an ESXi host and reading it |
-| **Tested** | Accounts, passkeys and roles, PostgreSQL, OpenLDAP and the Docker image on x86-64 |
+| **Tested** | Accounts, passkeys and roles, PostgreSQL, OpenLDAP and the Docker image on x86-64. On Windows, starting the panel and signing in |
 | **Simulated servers only** | Every change to VMs, networks and storage, migration, high availability, S3 buckets and what AI assistants ask for |
-| **Not yet verified** | Windows, Active Directory and starting with the computer as a service |
+| **Not yet verified** | Active Directory, starting with the computer as a service, and managing servers from Windows |
 
 Nobody outside the project has audited it. The full list is in [What has been tested](docs/testing.md).
 
