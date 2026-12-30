@@ -88,11 +88,16 @@ exec /usr/sbin/sshd -D -E {d}/sshd.log -f /etc/ssh/sshd_config"""])
         t.daemon = True     # otherwise, pytest does not finish until it expires
         t.start()
 
+    def cut(self):
+        """Is the rule there? None if iptables could not say: any code other than 0 and 1 is a fault, not a "no"."""
+        r = subprocess.run(["iptables", "-w", "5", "-C", "INPUT", "-d", self.ip, "-j", "DROP"], capture_output=True)
+        return {0: True, 1: False}.get(r.returncode)
+
     def network(self, yes):
         rule = ["INPUT", "-d", self.ip, "-j", "DROP"]
         for _ in range(20):         # another program may be changing the rules at the same time: what counts is how it ends
             subprocess.run(["iptables", "-w", "5", "-D" if yes else "-A", *rule], capture_output=True)
-            if (subprocess.run(["iptables", "-w", "5", "-C", *rule], capture_output=True).returncode != 0) == bool(yes):
+            if self.cut() == (not yes):
                 return
             time.sleep(.2)
         raise RuntimeError("iptables does not obey")

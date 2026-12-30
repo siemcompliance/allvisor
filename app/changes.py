@@ -374,7 +374,7 @@ def _esxi(i, x, p, password, progress, follow=False):
             return "failed", "The server did not let the change start. Nothing was done."
     except ssh.ConnectionFailure:
         pass        # it may have started: the state will tell
-    t0, seen, cur = time.time(), None, ""
+    t0, seen, cur, since = time.time(), None, "", None
     limit = esxi_config.WAIT + 120 if p["risk"] else p.get("limit", 1200)
     while time.time() - t0 < limit:
         try:
@@ -384,7 +384,10 @@ def _esxi(i, x, p, password, progress, follow=False):
                     seen = time.time()
                     if step.isdigit():
                         progress(int(step))
-                    if cur == "DONE":          # signed in again: the network still works
+                    if cur == "DONE" and since is None:
+                        since = seen           # this connection may come from before the change, or the cut may take a moment to be felt
+                        break
+                    if cur == "DONE":          # signed in again a while after the change: the network still works
                         s.sh(f"touch {D}/ok", 20)
                     elif cur:
                         s.sh(f"sleep 1; rm -rf {D}", 20)
@@ -396,6 +399,8 @@ def _esxi(i, x, p, password, progress, follow=False):
                     elif not step and seen - t0 > 30 and "NO" in s.sh(f"[ -d {D} ] || echo NO", 20)[1]:
                         return ("uncertain", "The server no longer keeps any trace of it: it had either finished or not started.") if follow else ("failed", "The change never started.")
                     time.sleep(1)
+            if cur == "DONE":
+                time.sleep(esxi_config.SETTLE)
         except ssh.ConnectionFailure:
             time.sleep(2)
     return "uncertain", "The server has not responded again. Check it from its console." if p["risk"] else "The change did not finish in time. Check it on the server."
