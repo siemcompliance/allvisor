@@ -82,10 +82,11 @@ def test_nothing_in_clear_text(panel, admin):
     admin("ssh-key")
     for root, _, fs in os.walk(panel.data):
         for f in fs:
-            if root.endswith("/tls") and f == "key.pem":
+            if os.path.basename(root) == "tls" and f == "key.pem":
                 continue   # the HTTPS certificate's one must be readable by the server; test_tls checks its permissions
             b = open(os.path.join(root, f), "rb").read()
             for s in (b"SecretLDAP99", PASSWORD.encode(), admin.seed.encode(), b"PRIVATE KEY"):
                 assert s not in b, (f, s)
-    assert os.stat(panel.data).st_mode & 0o77 == 0 and os.stat(panel.data + "/master-key").st_mode & 0o77 == 0
+    if os.name == "posix":
+        assert os.stat(panel.data).st_mode & 0o77 == 0 and os.stat(panel.data + "/master-key").st_mode & 0o77 == 0
     assert "Directory configured" in admin("audit_log.csv")

@@ -89,7 +89,13 @@ exec /usr/sbin/sshd -D -E {d}/sshd.log -f /etc/ssh/sshd_config"""])
         t.start()
 
     def network(self, yes):
-        subprocess.run(["iptables", "-D" if yes else "-A", "INPUT", "-d", self.ip, "-j", "DROP"], check=yes is False, capture_output=True)
+        rule = ["INPUT", "-d", self.ip, "-j", "DROP"]
+        for _ in range(20):         # another program may be changing the rules at the same time: what counts is how it ends
+            subprocess.run(["iptables", "-w", "5", "-D" if yes else "-A", *rule], capture_output=True)
+            if (subprocess.run(["iptables", "-w", "5", "-C", *rule], capture_output=True).returncode != 0) == bool(yes):
+                return
+            time.sleep(.2)
+        raise RuntimeError("iptables does not obey")
 
     def order(self, c):
         return subprocess.run(["nsenter", "-t", str(self._inside()), "-m", "-p", "env", "PATH=/simbin:/usr/bin:/bin", "sh", "-c", c], capture_output=True, text=True, check=True).stdout
