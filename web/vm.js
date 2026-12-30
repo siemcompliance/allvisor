@@ -11,6 +11,7 @@ const GIB = 2 ** 30, size_text = b => b ? `${(b / GIB).toLocaleString(undefined,
 const SO = { 'ubuntu-64': 'Ubuntu', 'debian11-64': 'Debian 11', 'debian12-64': 'Debian 12', 'rhel8-64': 'RHEL 8', 'rhel9-64': 'RHEL 9', 'other5xlinux-64': 'Linux', 'windows2019srvnext-64': 'Windows Server 2022', 'windows2019srv-64': 'Windows Server 2019', 'windows9srv-64': 'Windows Server 2016', 'windows9-64': 'Windows 10', 'freebsd13-64': 'FreeBSD', 'other-64': 'Another', l26: 'Linux', win11: 'Windows 11 or Server 2022/2025', win10: 'Windows 10 or Server 2016/2019', other: 'Another', container: 'Container' };
 export const system = s => SO[s] || s;
 const vm = (x, op_, title, data = {}) => direct(x.conn.id, title, op_, { path: x.o.path, ...data });
+const has = (x, o) => !x.conn.ops || x.conn.ops.includes(o);      // the newest platforms do not have everything yet
 const lxc = x => (x.o.path || '').startsWith('lxc/');
 
 /** A button that unfolds options. It closes when choosing, with Escape or when leaving it. */
@@ -23,11 +24,11 @@ function menu(text, ops) {
 export function vmActions(x) {
   const e = x.o.state, on = e === 'powered_on', n = x.n, esxi = x.conn.type === 'esxi', B = (t, f, c = '') => button(t, c, async () => f());
   if (!op()) return null;
-  return [on && B('Open screen', () => openScreen(x)), !on && B(e === 'suspended' ? 'Resume' : 'Power on', () => vm(x, 'vm_power_on', e === 'suspended' ? 'Resume' : 'Power on'), 'p'),
+  return [on && has(x, 'console') && B('Open screen', () => openScreen(x)), !on && B(e === 'suspended' ? 'Resume' : 'Power on', () => vm(x, 'vm_power_on', e === 'suspended' ? 'Resume' : 'Power on'), 'p'),
     on && B('Shut down', () => vm(x, 'vm_shutdown', 'Shut down')),
-    menu('More actions', [on && ['Restart', () => vm(x, 'vm_reboot', 'Restart')], on && !lxc(x) && ['Suspend', () => vm(x, 'vm_suspend', 'Suspend')], ['Take a snapshot', () => createSnapshot(x)],
+    menu('More actions', [on && ['Restart', () => vm(x, 'vm_reboot', 'Restart')], on && !lxc(x) && has(x, 'vm_suspend') && ['Suspend', () => vm(x, 'vm_suspend', 'Suspend')], ['Take a snapshot', () => createSnapshot(x)],
       e !== 'powered_off' && ['Power off', () => vm(x, 'vm_power_off', 'Power off'), true], on && !lxc(x) && ['Reset', () => vm(x, 'vm_reset', 'Reset'), true],
-      ad() && !on && esxi && ['Remove from the inventory', () => vm(x, 'vm_unregister', 'Remove from the inventory'), true], ad() && !on && ['Delete the VM and its disks', () => vm(x, 'vm_delete', 'Delete the VM'), true]]),
+      ad() && !on && esxi && ['Remove from the inventory', () => vm(x, 'vm_unregister', 'Remove from the inventory'), true], ad() && !on && has(x, 'vm_delete') && ['Delete the VM and its disks', () => vm(x, 'vm_delete', 'Delete the VM'), true]]),
     esxi && on && h('a.button.p', { href: `#/migrate?source=${x.conn.id}&vm=${encodeURIComponent(n)}` }, 'Migrate')];
 }
 
@@ -40,7 +41,7 @@ const permission = (x, e) => !e.permissions.vm && ad() && h('.note.cutoff', {}, 
 /** What can only be known by asking the server at the moment. */
 export const now = x => live(x, e => [
   e.question && h('.note.cutoff', {}, h('strong', {}, 'The VM is waiting for an answer. Answer it in the ESXi web interface.'), h('.mono.small.output', {}, e.question)),
-  e.locked && h('.note.cutoff', {}, `Proxmox has it locked by another task (${e.locked}).`),
+  e.locked && h('.note.cutoff', {}, `${x.conn.platform} has it locked by another task (${e.locked}).`),
   e.pending && h('.note.cutoff', {}, 'There are changes that will apply when it is shut down and powered on.'),
   e.ip.length > 0 && h('.sheet', {}, h('dl.data', {}, h('dt', {}, 'IP'), h('dd', {}, h('span.mono', {}, e.ip.join(', '))))),
   e.type === 'esxi' && e.state === 'powered_on' && !e.tools && h('.note', {}, 'VMware Tools does not respond inside the VM. Without it, it cannot be shut down in an orderly way from outside and its IP is not visible.')], null);
@@ -49,9 +50,9 @@ export const now = x => live(x, e => [
 /** ESXi gives the date as text, in universal time and with the month first. */
 const when = f => { const m = /^(\d+)\/(\d+)\/(\d+) (\d+):(\d+):(\d+)$/.exec(f || ''); return m ? when_text(Date.UTC(m[3], m[1] - 1, m[2], m[4], m[5], m[6]) / 1000) : typeof f === 'number' ? when_text(f) : f || '—'; };
 function createSnapshot(x) {
-  const px = x.conn.type === 'proxmox', on = x.o.state === 'powered_on', checkbox = (n, t, ex, a = {}) => h('label.tick', {}, h('input', { type: 'checkbox', name: n, ...a }), h('span', {}, t, h('span.muted.small', {}, ' ' + ex)));
-  ask(x.conn.id, `Take a snapshot of ${x.n}`, 'snap_create', [field('Name', 'name', { required: true, maxLength: px ? 40 : 80, autocomplete: 'off', placeholder: px ? 'before-update' : 'Before updating' }, px ? 'Letters, numbers and hyphens, starting with a letter.' : null), field('Description', 'description', { maxLength: 200, placeholder: 'optional' }),
-    on && !lxc(x) && checkbox('memory', 'Also save the memory', 'when reverting, the VM is still running where it was'), on && !px && checkbox('still', 'Leave the disks in a consistent state', 'requires VMware Tools; cannot be combined with the memory')], d => ({ ...d, path: x.o.path }));
+  const t = x.conn.type, px = t === 'proxmox', mem = x.conn.snapshot_memory, on = x.o.state === 'powered_on', checkbox = (n, t, ex, a = {}) => h('label.tick', {}, h('input', { type: 'checkbox', name: n, ...a }), h('span', {}, t, h('span.muted.small', {}, ' ' + ex)));
+  ask(x.conn.id, `Take a snapshot of ${x.n}`, 'snap_create', [field('Name', 'name', { required: true, maxLength: px ? 40 : 80, autocomplete: 'off', placeholder: px ? 'before-update' : 'Before updating' }, px ? 'Letters, numbers and hyphens, starting with a letter.' : null), t !== 'hyperv' && field('Description', 'description', { maxLength: 200, placeholder: 'optional' }),
+    on && !lxc(x) && mem === 'choice' && checkbox('memory', 'Also save the memory', 'when reverting, the VM is still running where it was'), on && t === 'esxi' && checkbox('still', 'Leave the disks in a consistent state', 'requires VMware Tools; cannot be combined with the memory')], d => ({ ...d, path: x.o.path }));
 }
 export const snapshotsPage = x => live(x, e => [op() && e.permissions.vm && h('.row', {}, button('Take snapshot', 'p', async () => createSnapshot(x))),
   h('.sheet.without', {}, e.snapshots.length ? table(['Snapshot', 'Created', 'Memory', ''], e.snapshots.map(s => {
@@ -67,11 +68,11 @@ const vlan = (px, v) => px && field('VLAN', 'vlan', { type: 'number', min: 0, ma
 const standby = () => selector('Space', 'standby', [['thin', 'Grows as it is used'], ['whole', 'Reserve everything from the start']], 'thin');
 const isos = (o, v) => selector('ISO image', 'iso', [['', o.isos.length ? 'None' : 'There is no ISO in the storages'], ...o.isos.map(i => [i.id, i.name])], v);
 export const configPage = x => live(x, e => {
-  const px = e.type === 'proxmox', ed = ad() && e.permissions.vm, cont = e.kind === 'lxc', c = x.conn.id, L = d => ({ ...d, path: x.o.path }), opc = () => api(`connections/${c}/vm-options${px ? '?node=' + encodeURIComponent(e.node) : ''}`);
+  const px = e.type === 'proxmox', only = !has(x, 'vm_edit'), ed = ad() && e.permissions.vm && !only, cont = e.kind === 'lxc', c = x.conn.id, L = d => ({ ...d, path: x.o.path }), opc = () => api(`connections/${c}/vm-options${px ? '?node=' + encodeURIComponent(e.node) : ''}`);
   const stopped = !px && e.state !== 'powered_off';
   const change = () => ask(c, `Change ${e.name}`, 'vm_edit', [field('Name', 'name', { required: true, value: e.name, maxLength: 79 }), h('.two', {}, field('vCPU', 'cpus', { type: 'number', min: 1, required: true, value: e.cpus }), !px && field('Cores per socket', 'cores_per_socket', { type: 'number', min: 1, required: true, value: e.cores_per_socket }, 'How the system sees them.')), memory(e.ram_mb)], d => L(toMb(d)));
   const B = (t, f, p) => ed && !stopped && mini(t, f, p);
-  return [ed && stopped && h('.note', {}, `To change anything here, shut down the VM first. ESXi does not allow these settings to be changed while the VM is ${{ powered_on: 'running', suspended: 'suspended' }[e.state] || 'in this state'}.`),
+  return [only && ad() && h('.note', {}, `The panel does not change the configuration of the VMs of ${x.conn.platform} yet. It shows what they have.`), ed && stopped && h('.note', {}, `To change anything here, shut down the VM first. ESXi does not allow these settings to be changed while the VM is ${{ powered_on: 'running', suspended: 'suspended' }[e.state] || 'in this state'}.`),
     h('.sheet.without', {}, head('Processor and memory', B('Change', change)), h('.inside', {}, h('dl.data', {}, [['vCPU', `${e.cpus}` + (px || e.cores_per_socket === 1 ? '' : ` (${e.cpus / e.cores_per_socket} × ${e.cores_per_socket} cores)`)], ['Memory', ram(e.ram_mb)], ['System', system(e.so)], !cont && ['Boot', e.firmware === 'efi' ? 'UEFI' : 'BIOS']].filter(Boolean).map(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])))),
     h('.sheet.without', {}, head('Disks', !cont && B('Add disk', async () => { const o = px && await opc(); ask(c, 'Add a disk', 'disk_add', [field('Size in GB', 'disk_gb', { type: 'number', min: 1, required: true, value: 40 }), px ? selector('Storage', 'storage_name', o.storages.map(a => [a.name, `${a.name}, ${size_text(a.free_space)} free`])) : standby()], L); })),
       e.disks.length ? table(['Disk', 'Size', 'File', ''], e.disks.map(d => h('tr', {}, h('td.nw', {}, h('strong', {}, d.key), d.rdm && badge('physical')), h('td.num', {}, size_text(d.bytes)), h('td', {}, h('span.mono.small', {}, d.file)),

@@ -10,7 +10,7 @@ from contextlib import contextmanager
 
 from fastapi import APIRouter, Body, Depends, Request
 
-from . import console, copies, db, esxi_config, esxi_vm, gateway, install, prepare, pve_config, pve_vm, ssh, jobs
+from . import console, copies, db, esxi_config, esxi_vm, gateway, install, platforms, prepare, pve_config, pve_vm, ssh, jobs
 from .auth import LEVEL, error, ip, role
 from .datacenters import ha_is_off
 from .db import audit, database, leave, pick_up, secret_value
@@ -40,7 +40,7 @@ def _halfway(c, live, homes):
         if x and r["first_start"]:       # the VM is starting for the first time: whoever is left waits for it and removes its CD
             c.execute("UPDATE changes SET node=? WHERE id=?", (copies.me.id, r["id"]))
             _running.add(r["id"])
-            t = secret_value(c, f"connection:{x['id']}") if x["type"] == "proxmox" else None
+            t = secret_value(c, f"connection:{x['id']}") if x["type"] != "esxi" else None
             threading.Thread(target=_execute, args=(r["id"], dict(x, inv=json.loads(x["inventory"] or "{}")), t, p, {}, r["user"], who), daemon=True).start()
             continue
         if db.shared() and x and x["type"] == "esxi" and not x["demo"] and not p.get("install"):
@@ -62,7 +62,7 @@ def _connection(cid):
         x = c.execute("SELECT * FROM connections WHERE id=?", (cid,)).fetchone()
         if not x:
             raise error(404, "That connection no longer exists.")
-        t = secret_value(c, f"connection:{cid}") if x["type"] == "proxmox" else None
+        t = secret_value(c, f"connection:{cid}") if x["type"] != "esxi" else None
         s3 = gateway.on_host(c, cid)
     return dict(x, inv=json.loads(x["inventory"] or "{}"), s3=set(s3)), t
 
@@ -77,8 +77,12 @@ def _attempt(f):
 
 
 def _plan_op(x, token, op, d):
-    esxi = x["type"] == "esxi"
-    if op in install.OPS:
+    esxi, other = x["type"] == "esxi", platforms.of(x["type"])
+    if other:
+        if op not in other.OPS:
+            raise error(400, f"That operation is not available on {other.NAME} yet.")
+        plan = lambda: platforms.plan_op(x, token, op, d)
+    elif op in install.OPS:
         plan = lambda: install.plan_op(x, token, d)
     elif op in (esxi_vm if esxi else pve_vm).OPS:
         plan = (lambda: esxi_vm.plan_op(x, op, d)) if esxi else (lambda: pve_vm.plan_op(x, token, op, d))
@@ -134,6 +138,7 @@ def _view(r, password=False):
 @router.get("/connections/{cid}/config")
 def config(cid: int, s=Depends(role("viewer"))):
     x, t = _connection(cid)
+    _attempt(lambda: platforms.not_yet(x, "Managing networks and storage"))
     return _attempt(lambda: esxi_config.read(x) if x["type"] == "esxi" else pve_config.read(x, t))
 
 
@@ -153,7 +158,7 @@ def _can(s, op):
 @router.get("/connections/{cid}/vm")
 def view_vm(cid: int, path: str, s=Depends(role("viewer"))):
     x, t = _connection(cid)
-    return _attempt(lambda: esxi_vm.view(x, path) if x["type"] == "esxi" else pve_vm.view(x, t, path))
+    return _attempt(lambda: esxi_vm.view(x, path) if x["type"] == "esxi" else pve_vm.view(x, t, path) if x["type"] == "proxmox" else platforms.view(x, t, path))
 
 
 @router.get("/connections/{cid}/vm-options")
@@ -161,6 +166,7 @@ def vm_options(cid: int, node: str = "", s=Depends(role("admin"))):
     x, t = _connection(cid)
     if not x["inv"]:
         raise error(400, "This server has not been read yet. Press \"Refresh\".")
+    _attempt(lambda: platforms.not_yet(x, "Creating VMs"))
     return dict(_attempt(lambda: esxi_vm.options(x) if x["type"] == "esxi" else pve_vm.options(x, t, node)), ready=install.options())
 
 
@@ -314,6 +320,8 @@ def _execute(i, x, token, p, password, user, follow=None, mark=None, data=None):
         with copies.working(mark):
             if p.get("install"):
                 state, text = install.run(i, x, token, p, data, password.get("guest_password", ""), progress, say, bool(follow))
+            elif platforms.of(x["type"]):
+                state, text = platforms.execute(x, token, p["steps"], progress, p.get("limit", 900))
             elif x["type"] != "esxi":
                 state, text = pve_config.execute(x, token, p["steps"], progress, p.get("limit", 900))
             else:

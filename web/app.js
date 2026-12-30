@@ -248,7 +248,7 @@ async function summary() {
   const [conn, tr] = await Promise.all([api('connections'), api('jobs')]);
   const mig = tr.filter(t => t.type === 'migrate'), pend = mig.filter(t => t.state === 'halted' && !t.reviewed);
   if (!conn.length) return [header('Overview'), h('.sheet', {}, h('.empty', {}, icon('host'), h('h2', {}, 'No servers connected yet'),
-    h('p', {}, can('admin') ? 'Add your first ESXi or Proxmox, or turn on the demonstration to try a complete migration without touching any server.' : 'Ask an administrator to add the connections.'),
+    h('p', {}, can('admin') ? 'Add your first server, or turn on the demonstration to try a complete migration without touching any server.' : 'Ask an administrator to add the connections.'),
     can('admin') && h('.row', {}, h('a.button.p', { href: '#/connections' }, 'Add server'), button('Try the demonstration', '', () => enableDemo(true)))))];
   const all = conn.flatMap(c => c.inventory?.vms || []), on = all.filter(v => v.state === 'powered_on'), ok = conn.filter(c => !c.error).length;
   const ds = [...new Map(conn.flatMap(c => (c.inventory?.datastores || []).map(d => [d.uuid || c.id + d.name, d]))).values()], add = (l, k) => l.reduce((a, x) => a + (x[k] || 0), 0), total = add(ds, 'total');
@@ -373,11 +373,11 @@ async function connections() {
   const conn = await api('connections'), demo = conn.some(c => c.demo), adm = can('admin');
   return [header('Connections', 'Servers the panel can read and use.', adm && h('button.button.p', { type: 'button', onclick: () => addServer() }, 'Add server')),
     conn.length > 0 && h('.sheet.without', {}, table(['Server', 'Address', 'Identity', 'Status', ''], conn.map(c => h('tr', {},
-      h('td', {}, c.name, sim(c.demo), h('.muted.small', {}, c.inventory?.version || (c.type === 'esxi' ? 'ESXi' : 'Proxmox VE'))),
+      h('td', {}, c.name, sim(c.demo), h('.muted.small', {}, c.inventory?.version || c.platform)),
       h('td', {}, c.demo ? 'none' : h('span.mono', {}, `${c.address}:${c.port}`)), h('td', {}, h('span.mono.small', {}, c.fingerprint.length > 60 ? c.fingerprint.slice(0, 29) + '…' : c.fingerprint)),
       h('td', {}, c.error ? h('.stack.tight', {}, h('span', {}, h('span.badge.bad', {}, 'Error')), h('span.small', {}, c.error)) : h('span.badge.good', {}, 'Connected')),
       h('td', {}, h('.row', {}, button('Refresh', 'mini', async () => { await api(`connections/${c.id}/refresh_now`, {}); go(); }),
-        adm && !c.demo && [button('Prepare access', 'mini', () => prepareServer(c)), button('Remove', 'mini.danger', async () => removeServer(c))])))))),
+        adm && !c.demo && [(!c.ops || c.has_password) && button(c.ops ? 'Change the password' : 'Prepare access', 'mini', () => prepareServer(c)), button('Remove', 'mini.danger', async () => removeServer(c))])))))),
     adm && h('.sheet.stack', {}, h('h2', {}, 'Demonstration'), h('p', {}, 'Three ESXi hosts and one Proxmox simulated in a local folder. It uses the real migrator against fake servers, so you can see a successful migration, one that goes back and one that is rejected. The times and the VMs are made up.'),
       h('.row', {}, demo ? [button('Restart the demonstration', '', () => enableDemo(true)), button('Remove the demonstration', '', () => enableDemo(false))] : button('Turn on the demonstration', '', () => enableDemo(true))))];
 }
@@ -411,13 +411,25 @@ const sshOff = (x, i, follow) => h('.stack', {}, h('p', {}, h('b', {}, `${x.addr
   h('p.muted.small', {}, `The free edition may not allow it. In that case, ${i.step[0].toLowerCase()}${i.step.slice(1)}`),
   h('.row', {}, button('I have enabled it', '', () => follow())));
 
+const access = (g, user) => [field('User', 'user', { required: true, value: user || g.user, autocomplete: 'off', spellcheck: false }, g.user_help || null), g.transport === 'tls' && field('Password', 'secret_value', { type: 'password', required: true, autocomplete: 'off' }, 'It is stored encrypted and not shown again.')].filter(Boolean);
 /** place: { datacenter_id } or { cluster_id } where to leave it in the tree. */
 function addServer(spot) {
   const zone = h('div'), d = dialog('Add server', zone);
   const choose = (ops, v, f) => h('.row', {}, ops.map(([o, t]) => button(t, o === v ? 'p' : '', () => f(o), { 'aria-pressed': String(o === v) })));
+  let guides = {};
+  const kinds = (type, mode) => choose([['esxi', 'ESXi'], ['proxmox', 'Proxmox VE'], ...Object.entries(guides).map(([t, g]) => [t, g.name])], type, t => step1(t, mode || 'auto'));
+  /** The platforms that the panel describes by itself: what to do on the server, and with which user it gets in. */
+  const other = (type, g, was = {}) => {
+    place(zone, h('.stack', {}, kinds(type), h('p', {}, g.intro), g.command && h('pre.order', {}, g.command), h('ul.tight.muted.small', {}, g.notes.map(n => h('li', {}, n))),
+      makeForm([field('Name', 'name', { required: true, maxLength: 60, value: was.name || '', placeholder: `${g.name.split(' ')[0]} 1` }),
+        h('.two', {}, field('Network name or IP', 'address', { required: true, value: was.address || '', placeholder: '192.168.1.10', autocomplete: 'off' }), field('Port', 'port', { type: 'number', required: true, value: was.port || g.port })),
+        ...access(g, was.user)], 'Continue', x => identify({ ...x, type }), cancel())));
+    zone.querySelector('input').focus();
+  };
   const step1 = async (type, mode) => {
+    const g = guides[type]; if (g) return other(type, g);
     const esxi = type === 'esxi', auto = mode === 'auto', k = esxi && !auto ? await api('ssh-key') : null;
-    place(zone, h('.stack', {}, choose([['esxi', 'ESXi'], ['proxmox', 'Proxmox VE']], type, t => step1(t, mode)),
+    place(zone, h('.stack', {}, kinds(type, mode),
       choose([['auto', 'Automatic'], ['manual', 'Manual']], mode, m => step1(type, m)),
       auto ? h('p', {}, 'The panel prepares the server for you with the root password. First you will see its identity and what is going to change.')
         : esxi ? [h('p', {}, '1. On the ESXi host, start the SSH service and run this command so that it accepts the panel\'s key:'), h('pre.order', {}, k.order),
@@ -435,14 +447,19 @@ function addServer(spot) {
   };
   const step2 = (x, fingerprint, password) => {
     const enroll = async more => { const { id, done } = await api('connections', { ...x, fingerprint, ...more }); d.close(); if (spot) await api(`connections/${id}/locate`, spot).catch(e => notice(e.message, true)); notice(['Server added.', ...done].join(' ')); go(); };
-    return h('.stack', {}, h('p', {}, `${x.address} identifies itself like this. Compare it with the server itself before trusting it:`), h('pre.order', {}, fingerprint), h('p.muted.small', {}, WHERE[x.type]),
+    return h('.stack', {}, h('p', {}, `${x.address} identifies itself like this. Compare it with the server itself before trusting it:`), h('pre.order', {}, fingerprint), h('p.muted.small', {}, guides[x.type]?.where || WHERE[x.type]),
       x.mode === 'auto' ? [changes(`What is going to change on ${x.name}:`, CHANGES[x.type]), askRoot(x.type, 'It matches, prepare and connect', enroll, password, cancel('It does not match'))]
-        : h('.row', {}, button('It matches, connect', 'p', () => enroll({})), cancel('It does not match')));
+        : h('.row', {}, button('It matches, connect', 'p', () => enroll({})), guides[x.type] && button('Back', '', async () => other(x.type, guides[x.type], x)), cancel('It does not match')));
   };
-  step1('esxi', 'auto').catch(e => { d.close(); notice(e.message, true); });
+  api('platforms').then(g => { guides = g; return step1('esxi', 'auto'); }).catch(e => { d.close(); notice(e.message, true); });
 }
 /** Installs the key or the token again on a server already in the list. */
 async function prepareServer(c) {
+  if (c.ops) {
+    const g = (await api('platforms'))[c.type], d = dialog(`Access to ${c.name}`, h('p', {}, 'If you have changed the password or the user on the server, enter them here. They are checked before they are saved.'),
+      makeForm(access(g, c.user), 'Check and save', async x => { const { done } = await api(`connections/${c.id}/prepare`, x); d.close(); notice(done.join(' ')); go(); }, cancel()));
+    return;
+  }
   const zone = h('div');
   let d;
   const follow = async password => {
@@ -462,6 +479,11 @@ function removeServer(c) {
   const render = () => place(zone, which.checked && px ? askRoot('proxmox', 'Remove', x => remove({ ...x, withdraw: true }), '', cancel())
     : h('.row', {}, button('Remove', 'danger', () => remove({ withdraw: which.checked })), cancel()));
   which.addEventListener('change', render);
+  if (c.ops) {
+    const d = dialog(`Remove ${c.name}`, h('p', {}, 'The panel forgets the server and its credential. The virtual machines are not touched.'),
+      h('p.muted.small', {}, c.has_password ? 'Nothing is changed on the server.' : `The panel's key stays in the authorized keys of ${c.user} on the server. Delete there the line that ends in "allvisor".`), h('.row', {}, button('Remove', 'danger', async () => { const { done } = await api(`connections/${c.id}/remove`, {}); d.close(); notice(['Server removed from the panel.', ...done].join(' ')); go(); }), cancel()));
+    return;
+  }
   const d = dialog(`Remove ${c.name}`, h('p', {}, 'The panel forgets the server and its credential. The virtual machines are not touched.'),
     h('label.tick', {}, which, h('span', {}, px ? `Also delete the token ${c.user} from Proxmox, and the user panel@pve if the panel created it and nobody else uses it` : 'Also withdraw the panel\'s key from the ESXi host')), zone);
   render();

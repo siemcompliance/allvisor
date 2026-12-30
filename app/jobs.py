@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 
-from . import config, copies, demo, esxi, gateway, proxmox, ssh, system
+from . import config, copies, demo, esxi, gateway, platforms, proxmox, ssh, system
 from .db import audit, database, secret_value, shared
 
 MIGRATOR = config.ROOT_DIR / "app" / "migrator.py"
@@ -145,13 +145,13 @@ def foresee(ram_gb, shared, gbs, is_demo, separate_memory=False):
 def refresh(cid):
     with database() as c:
         conn = c.execute("SELECT * FROM connections WHERE id=?", (cid,)).fetchone()
-        token = secret_value(c, f"connection:{cid}") if conn and conn["type"] == "proxmox" else None
+        token = secret_value(c, f"connection:{cid}") if conn and conn["type"] != "esxi" else None
     if not conn:
         return
     inv = err = None
     try:
         inv = (esxi.inventory(conn) if conn["type"] == "esxi"
-               else proxmox.inventory(conn, token))
+               else proxmox.inventory(conn, token) if conn["type"] == "proxmox" else platforms.of(conn["type"]).inventory(conn, token))
     except ssh.ConnectionFailure as e:
         err = str(e)
     except Exception as e:

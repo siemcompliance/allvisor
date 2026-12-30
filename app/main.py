@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as HTTPError
 
-from . import ai, auth, changes, closing, db, dbfile, copies, datacenters, config, console, demo, directory, ha, gateway, mcp, prepare, proxmox, routes_database, routes_ha, ssh, jobs, system
+from . import ai, auth, changes, closing, db, dbfile, copies, datacenters, config, console, demo, directory, ha, gateway, mcp, platforms, prepare, routes_database, routes_ha, ssh, jobs, system
 from .auth import error, ip, role, session, text
 from .db import setting, audit, database, save_setting, save_secret, secret_value
 
@@ -342,6 +342,7 @@ def connections(s=Depends(role("viewer"))):
             y = {k: x[k] for k in ("id", "name", "type", "address", "port", "user", "fingerprint", "demo",
                                    "updated", "error", "datacenter_id", "cluster_id",
                                    "maintenance")}
+            y |= platforms.about(x["type"])
             y["inventory"] = json.loads(x["inventory"]) if x["inventory"] else None
             y["speeds"] = {v["datastore"]: v["gbs"] for v in
                                 c.execute("SELECT * FROM speeds WHERE connection_id=?", (x["id"],))}
@@ -357,6 +358,22 @@ def ssh_key(s=Depends(role("admin"))):
                                f"echo '{k}' >> /etc/ssh/keys-root/authorized_keys")
 
 
+@app.get("/api/platforms")
+def platform_guides(s=Depends(role("admin"))):
+    """What has to be done on a server of each kind before adding it."""
+    return platforms.guides()
+
+
+def _credentials(req, type, conn, d):
+    """Those of a platform with its own module, tried before they are kept. -> (user, password or None)"""
+    try:
+        user, secret = platforms.credentials(type, d)
+        _with_password(req, conn["address"], lambda: platforms.check({**conn, "user": user}, secret))
+    except platforms.NotPossible as e:
+        raise error(400, str(e))
+    return user, secret
+
+
 def _address(d):
     addr = text(d, "address", 253)
     if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?", addr):
@@ -365,17 +382,14 @@ def _address(d):
         p = int(d.get("port"))
     except (TypeError, ValueError):
         p = 0
-    if d.get("type") not in ("esxi", "proxmox") or not 0 < p < 65536:
+    if d.get("type") not in platforms.TYPES or not 0 < p < 65536:
         raise error(400, "Check the type and the port.")
     return addr.lower(), p
 
 
 def _identity(type, addr, p):
     try:
-        if type == "esxi":
-            k = ssh.read_host_key(addr, p)
-            return ssh.fingerprint(k), k
-        return proxmox.read_fingerprint(addr, p), None
+        return platforms.identity(type, addr, p)
     except ssh.ConnectionFailure as e:
         raise error(502, str(e))
 
@@ -440,7 +454,10 @@ def new_connection(req: Request, d: dict = Body(), s=Depends(role("admin", True)
     addr, p = _address(d)
     type, name, auto = d["type"], text(d, "name", 60), d.get("mode") == "auto"
     token, done = None, []
-    if type == "esxi":
+    other = platforms.of(type)
+    if other:
+        user = auto = None       # checked further down, once the server is known to be the one that was confirmed
+    elif type == "esxi":
         user = "root"
     elif not auto:
         user, token = text(d, "user", 200), text(d, "secret_value", 300)
@@ -465,13 +482,15 @@ def new_connection(req: Request, d: dict = Body(), s=Depends(role("admin", True)
         else:
             user, token, done = _with_password(req, addr, lambda: prepare.pve(
                 conn, text(d, "root_user", 100), root_password, str(d.get("otp") or "")[:60]))
+    if other:
+        user, token = _credentials(req, type, dict(type=type, address=addr, port=p, fingerprint=fpr, host_key=host_key, demo=0), d)
     with database(write=True) as c:
         repeated(c)
         cid = c.execute("INSERT INTO connections(name,type,address,port,\"user\",fingerprint,host_key) VALUES(?,?,?,?,?,?,?)",
                         (name, type, addr, p, user, fpr, host_key)).lastrowid
         if token:
             save_secret(c, f"connection:{cid}", token)
-        audit(c, s["name"], ip(req), "Connection added", f"{name} ({type}, {addr}). " + " ".join(done))
+        audit(c, s["name"], ip(req), "Connection added", f"{name} ({platforms.name(type) if other else type}, {addr}). " + " ".join(done))
     ssh.write_known_hosts()
     jobs.refresh(cid)
     return dict(id=cid, done=done)
@@ -483,17 +502,21 @@ def prepare_connection(cid: int, req: Request, d: dict = Body(), s=Depends(role(
         x = dict(_conn(c, cid))
     if x["demo"]:
         raise error(400, "The demonstration needs no preparation.")
-    root_password = _server_password(d)
-    token = None
-    if x["type"] == "esxi":
+    token, other = None, platforms.of(x["type"])
+    root_password = None if other else _server_password(d)
+    if other:
+        user, token = _credentials(req, x["type"], x, d)
+        done = [f"The panel now gets in as {user}."]
+    elif x["type"] == "esxi":
         done = _with_password(req, x["address"], lambda: prepare.esxi(x, root_password))
     else:
         user, token, done = _with_password(req, x["address"], lambda: prepare.pve(
             x, text(d, "root_user", 100), root_password, str(d.get("otp") or "")[:60], x["user"]))
     with database(write=True) as c:
         _conn(c, cid)
-        if token:
+        if token or other:
             c.execute('UPDATE connections SET "user"=? WHERE id=?', (user, cid))
+        if token:
             save_secret(c, f"connection:{cid}", token)
         audit(c, s["name"], ip(req), "Server access prepared", f"{x['name']}. " + " ".join(done))
     jobs.refresh(cid)
@@ -526,7 +549,7 @@ def remove_connection(cid: int, req: Request, d: dict = Body(), s=Depends(role("
     with database() as c:
         x = _can_remove(c, cid)
     done = []
-    if d.get("withdraw"):
+    if d.get("withdraw") and not platforms.of(x["type"]):       # on the others the panel has changed nothing
         if x["type"] == "esxi":
             try:
                 done = prepare.withdraw_esxi(x)

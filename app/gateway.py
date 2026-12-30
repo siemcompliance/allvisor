@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, Depends, Request
 
-from . import changes, config, copies, db, esxi_config, esxi_vm, pve_config, pve_vm, proxmox, jobs, system
+from . import changes, config, copies, db, esxi_config, esxi_vm, platforms, pve_config, pve_vm, proxmox, jobs, system
 from .auth import error, ip, role
 from .datacenters import ha_is_off
 from .db import audit, database, save_secret, secret_value
@@ -229,6 +229,7 @@ def _answers(addr):
 
 def _ips(x, t, network):
     """Addresses that server will reach the gateway from. -> (list, configuration read)"""
+    platforms.not_yet(x, "Connecting S3 buckets")
     if x["type"] == "esxi":
         e = esxi_config.read(x)
         l = [v for v in e["vmk"] if v["ip"] and v["ip"] != "0.0.0.0"]
@@ -269,6 +270,7 @@ def _mount_command(h, name, addr, read):
 
 def _vm(d, x, t, name, disk):
     """Checks where the VM goes. -> data for its creation"""
+    platforms.not_yet(x, "Connecting S3 buckets")
     s3 = x["s3"]
     if x["type"] == "esxi":
         if d.get("storage_name") in s3:
@@ -680,6 +682,7 @@ def options(connection: int, node: str = "", s=Depends(role("admin"))):
     x, t = changes._connection(connection)
     if not x["inv"]:
         raise error(400, "This server has not been read yet. Press \"Refresh\".")
+    changes._attempt(lambda: platforms.not_yet(x, "Connecting S3 buckets"))
     if x["type"] == "esxi":
         changes._attempt(lambda: esxi_vm._hw_version(x))
         i = x["inv"]

@@ -4,7 +4,7 @@
 
 # AllVisor
 
-**One web panel for your ESXi hosts and Proxmox nodes.**<br>
+**One web panel for your hypervisors: ESXi, Proxmox, Hyper-V, XCP-ng, XenServer and KVM.**<br>
 Virtual machines, networks, storage, migration and high availability, on your own server.
 
 <a href="#license"><img src="docs/images/badge-license.svg" height="28" alt="License: free, source visible"></a>
@@ -117,9 +117,19 @@ The browser opens at `https://localhost:8701`. More in [Install](docs/install.md
 | Move a running VM | ✅ between ESXi hosts | Not from AllVisor |
 | High availability | ✅ | Use Proxmox's own |
 
+And, for now with the essentials:
+
+| | Hyper-V | XCP-ng and XenServer | KVM (libvirt) |
+|---|:---:|:---:|:---:|
+| How it connects | WinRM over HTTPS | Its API, one connection for the whole pool | SSH, with the panel's key |
+| See the servers, VMs, storage and networks | ✅ | ✅ | ✅ |
+| Start, shut down, suspend and reset VMs | ✅ except in a failover cluster | ✅ | ✅ |
+| Snapshots | ✅ | ✅ | ✅ with qcow2 disks |
+| Create and change VMs, networks and storage, screen, migration, high availability | Not yet | Not yet | Not yet |
+
 A tick means that the function exists, not that it has been tested on real servers. Free editions of ESXi keep the limits set by their maker.
 
-**Planned, not available yet:** Hyper-V, XCP-ng and XenServer, KVM (libvirt), Nutanix AHV, oVirt, KubeVirt and vCenter.
+**Planned, not available yet:** Nutanix AHV, oVirt, KubeVirt and vCenter.
 
 ## Project status
 
@@ -129,7 +139,8 @@ AllVisor is young. This is how far each part has been tested:
 |:---|:---|
 | **Used on real servers** | Reading a Proxmox VE 9. Preparing access to an ESXi host and reading it |
 | **Tested** | Accounts, passkeys and roles, PostgreSQL, OpenLDAP and the Docker image on x86-64. On Windows, starting the panel and signing in |
-| **Simulated servers only** | Every change to VMs, networks and storage, migration, high availability, S3 buckets and what AI assistants ask for |
+| **Tested on the real thing, in a lab** | KVM: reading, power and snapshots with a real libvirt and QEMU |
+| **Simulated servers only** | On ESXi and Proxmox, every change to VMs, networks and storage. Everything on Hyper-V, XCP-ng and XenServer. Migration, high availability, S3 buckets and what AI assistants ask for |
 | **Not yet verified** | Active Directory, starting with the computer as a service, and managing servers from Windows |
 
 Nobody outside the project has audited it. The full list is in [What has been tested](docs/testing.md).
@@ -162,4 +173,4 @@ Separate products, not part of AllVisor:
 
 Copyright © 2026 NUTRADELIS S.L., [siemcompliance.com](https://siemcompliance.com). Third-party components keep their own licenses, listed in [THIRD-PARTY.md](THIRD-PARTY.md).
 
-<sub>AllVisor is an independent product. It is not affiliated with, sponsored or endorsed by Broadcom, Proxmox Server Solutions, Amazon, Microsoft or Apple. VMware, ESXi, vSphere and VMware Tools are trademarks of Broadcom. Proxmox is a registered trademark of Proxmox Server Solutions GmbH. Other names belong to their owners and are used only to say what AllVisor works with.</sub>
+<sub>AllVisor is an independent product. It is not affiliated with, sponsored or endorsed by Broadcom, Proxmox Server Solutions, Amazon, Microsoft, Cloud Software Group, Vates or Apple. VMware, ESXi, vSphere and VMware Tools are trademarks of Broadcom. Proxmox is a registered trademark of Proxmox Server Solutions GmbH. Other names belong to their owners and are used only to say what AllVisor works with.</sub>

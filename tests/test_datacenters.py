@@ -29,7 +29,7 @@ def test_datacenters_and_clusters(panel, admin):
     admin(f"users/{k}/name", dict(name="x"), wait=404)
     # move: mix neither platforms nor simulated with real
     p, h = conn["pve-demo"]["id"], conn["esxi-demo-3"]["id"]
-    assert "mix ESXi and Proxmox" in admin(f"connections/{p}/locate", dict(cluster_id=clu["id"]), wait=409)["error"]
+    assert "cannot mix platforms" in admin(f"connections/{p}/locate", dict(cluster_id=clu["id"]), wait=409)["error"]
     admin(f"connections/{h}/locate", dict(cluster_id=k), wait=409)
     k2 = admin("clusters", dict(name="Another", datacenter_id=demo["id"]))["id"]
     admin(f"connections/{h}/locate", dict(cluster_id=k2))

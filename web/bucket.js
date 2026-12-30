@@ -37,7 +37,7 @@ const withBucket = (f, draw) => { f.addEventListener('input', () => draw(f)); dr
 
 /** Add a bucket: the bucket, the VM, the hosts and the review. */
 export async function addBucket(previous) {
-  const conn = (await api('connections')).filter(c => c.inventory), zone = h('div'), guide = h('ol.guide'), d = dialog('Add an S3 bucket', guide, zone); d.classList.add('wide');
+  const conn = (await api('connections')).filter(c => c.inventory && !c.ops), zone = h('div'), guide = h('ol.guide'), d = dialog('Add an S3 bucket', guide, zone); d.classList.add('wide');
   if (!conn.length) return place(zone, h('p', {}, 'Add a server in Connections first.'), h('.row', {}, cancel('Close')));
   const x = { disk_gb: 100, connection: String(previous?.id || conn[0].id) }; let o, hosts = null;
   const en = n => place(guide, ['Bucket', 'Gateway', 'Hosts', 'Review'].map((t, i) => h('li', { 'aria-current': i === n ? 'step' : null, className: i < n ? 'already' : '' }, t)));
@@ -102,7 +102,7 @@ function changeBucket(p) {
   }, cancel()), draw));
 }
 async function changeHosts(p) {
-  const conn = (await api('connections')).filter(c => c.inventory && !!c.demo === !!p.demo), z = h('div'), has = p.hosts.filter(y => y.ok).map(y => y.id); dialog(`Hosts of ${p.name}`, z);
+  const conn = (await api('connections')).filter(c => c.inventory && !c.ops && !!c.demo === !!p.demo), z = h('div'), has = p.hosts.filter(y => y.ok).map(y => y.id); dialog(`Hosts of ${p.name}`, z);
   place(z, makeForm([h('fieldset.options', {}, h('legend', {}, 'Where it is connected'), conn.map(y => checkbox('hosts', String(y.id), y.name, p.hosts.some(k => k.id === y.id), has.includes(y.id) ? '' : 'not connected'))),
     h('p.muted.small', {}, 'When it is removed from a host, the bucket and its files are not touched. It cannot be removed if a VM on that host has one of its ISO images inserted.')], 'Apply', async (_, f) => { await api(`gateways/${p.id}/hosts`, { hosts: checkedValues(f, 'hosts').map(Number) }); await follow(p.id, z); }, cancel()));
 }

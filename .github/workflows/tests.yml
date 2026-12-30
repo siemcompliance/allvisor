@@ -23,6 +23,8 @@ jobs:
         with: {python-version: "${{ matrix.python }}"}
       # Their services stop: the tests start their own on the same ports
       - run: sudo apt-get update && sudo apt-get install -y slapd ldap-utils openssh-server && sudo systemctl disable --now slapd ssh.socket ssh.service || true
+      # A real libvirt for the KVM tests
+      - run: sudo apt-get install -y libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-utils ovmf && sudo systemctl start virtlogd libvirtd
       - run: |
           python -m pip install --only-binary=:all: -r requirements.txt pytest httpx
       # The simulated ESXi hosts need root for their SSH servers

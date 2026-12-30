@@ -1,4 +1,4 @@
-"""SSH access to the ESXi hosts: the panel's own key, ephemeral agent and pinned fingerprint."""
+"""SSH access to the servers that use it: the panel's own key, ephemeral agent and pinned fingerprint."""
 import base64
 import hashlib
 import os
@@ -110,7 +110,7 @@ def fingerprint(host_key):
     return "SHA256:" + base64.b64encode(h).decode().rstrip("=")
 
 
-def read_host_key(address, port):
+def read_host_key(address, port, where="ESXi"):
     r = subprocess.run(["ssh-keyscan", "-T", "6", "-p", str(port), "-t", "ecdsa,rsa,ed25519", address],
                        capture_output=True, text=True, **system.HIDDEN)
     keys = {}
@@ -122,12 +122,12 @@ def read_host_key(address, port):
         if t in keys:
             return keys[t]
     raise ConnectionFailure(f"{address}:{port} does not respond over SSH. Check that the SSH service "
-                        "is running on the ESXi host and that this computer can reach that address.")
+                        f"is running on the {where} host and that this computer can reach that address.")
 
 
 def write_known_hosts():
     with database() as c:
-        rows = c.execute("SELECT address,port,host_key FROM connections WHERE type='esxi' AND demo=0").fetchall()
+        rows = c.execute("SELECT address,port,host_key FROM connections WHERE host_key IS NOT NULL AND demo=0").fetchall()
     text, to = "".join(f"{f[0] if f[1] == 22 else f'[{f[0]}]:{f[1]}'} {f[2]}\n" for f in rows), config.DATA_DIR / "known-hosts"
     if text != _known["text"] or not to.exists():
         t = config.DATA_DIR / f"known-hosts.{secrets.token_hex(4)}.tmp"

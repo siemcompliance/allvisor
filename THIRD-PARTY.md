@@ -30,7 +30,7 @@ They are downloaded from PyPI, unmodified, in a folder of their own. You can rep
 
 | License | Packages |
 |---|---|
-| MIT, MIT-0 | annotated-doc, annotated-types, anyio, argon2-cffi, argon2-cffi-bindings, asn1crypto, cbor2, cffi, fastapi, h11, pydantic, pydantic_core, PyOTP, PyYAML, scramp, truststore, typing-inspection |
+| MIT, MIT-0 | annotated-doc, annotated-types, anyio, argon2-cffi, argon2-cffi-bindings, asn1crypto, cbor2, cffi, fastapi, h11, pydantic, pydantic_core, PyOTP, pyspnego, PyYAML, scramp, sspilib (only on Windows), truststore, typing-inspection |
 | BSD | click, idna, invoke, pg8000, pyasn1, pyasn1_modules, pycparser, python-dateutil, segno, starlette, uvicorn, webauthn, websockets |
 | Apache-2.0 | bcrypt, cryptography (or BSD), opentelemetry-api, PyNaCl, pyOpenSSL, tzdata |
 | LGPL | ldap3 (LGPL-3.0), paramiko (LGPL-2.1) |
@@ -48,4 +48,4 @@ AllVisor does not include them. If you create a VM with Linux ready to use, it d
 
 ## Trademarks
 
-VMware, ESXi, vSphere, VMware Tools and VMFS are trademarks of Broadcom. Proxmox is a registered trademark of Proxmox Server Solutions GmbH. Amazon S3 is a trademark of Amazon. The names are used only to say what AllVisor works with. No logo or image of theirs is included.
+VMware, ESXi, vSphere, VMware Tools and VMFS are trademarks of Broadcom. Proxmox is a registered trademark of Proxmox Server Solutions GmbH. Hyper-V and Windows are trademarks of Microsoft. XenServer is a trademark of Cloud Software Group. XCP-ng is a project of Vates. libvirt and KVM belong to their communities. Amazon S3 is a trademark of Amazon. The names are used only to say what AllVisor works with. No logo or image of theirs is included.

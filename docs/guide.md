@@ -20,11 +20,30 @@
 
 The Proxmox token only reads until you extend it. **Grant write permissions** shows exactly which ones are needed, and **Permissions** withdraws them.
 
+### Hyper-V, XCP-ng, XenServer and KVM
+
+The form tells you what to do on the server. The panel changes nothing there to get in, and checks the access before saving it.
+
+| Server | What it needs |
+|---|---|
+| Hyper-V | WinRM over HTTPS, port 5986. The form gives you the PowerShell commands that turn it on, with a certificate made there. An administrator, or a user in Hyper-V Administrators and Remote Management Users |
+| XCP-ng, XenServer | Nothing. Give the address of the master of the pool, and `root` or a user with the role VM Power Admin or higher |
+| KVM | `virsh` on the server, and the panel's key in the SSH keys of `root` or of a user in the `libvirt` group. The form gives you the command |
+
+What they can do for now: see the servers and their VMs, start, shut down, suspend and reset VMs, and take, revert to and delete snapshots. Good to know:
+
+- **The same VM on two servers**, as with a replica or a copy: the panel does not start it if the other server is running it, nor if the other one does not respond. It only knows about the servers that are in the panel.
+- **Hyper-V failover clusters:** their VMs are shown, but not started nor stopped from here. The cluster could start them again by itself.
+- **Hyper-V snapshots:** the settings of each VM decide whether the memory is saved. By default, it is not.
+- **KVM snapshots:** only with qcow2 disks. If the VM is running, its memory is saved too, and it stops while that lasts.
+- **If you change the password** on the server, use **Change the password** in Connections.
+- **When you remove a KVM server**, delete the panel's key from it. Its line ends in `allvisor`.
+
 AllVisor does not go around any licence of your hypervisor. Free editions of ESXi keep the limits set by their maker.
 
 ## Inventory
 
-A tree of datacenter, cluster, server and VM, with other views for VMs, storage and networks. Datacenters and clusters belong to the panel: moving a server changes nothing on it. A cluster does not mix ESXi and Proxmox.
+A tree of datacenter, cluster, server and VM, with other views for VMs, storage and networks. Datacenters and clusters belong to the panel: moving a server changes nothing on it. A cluster does not mix platforms.
 
 ## Virtual machines
 

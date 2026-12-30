@@ -107,7 +107,7 @@ def locate(cid: int, req: Request, d: dict = Body(), s=Depends(role("admin"))):
             cen = _row(c, "datacenters", clu["datacenter_id"])
             o = c.execute("SELECT * FROM connections WHERE cluster_id=? AND id<>? LIMIT 1", (clu["id"], cid)).fetchone()
             if o and o["type"] != x["type"]:
-                raise error(409, "A cluster cannot mix ESXi and Proxmox: a VM does not boot as is on the other one. "
+                raise error(409, "A cluster cannot mix platforms: a VM does not boot as is on another one. "
                                  "Put them in different clusters of the same datacenter.")
             if o and o["demo"] != x["demo"]:
                 raise error(409, "A cluster cannot mix real and simulated servers.")
