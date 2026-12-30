@@ -24,7 +24,7 @@ from .db import Failed, Unavailable
 
 FILE = config.DATA_DIR / "database.json"
 SPACE = "allvisor"          # the schema of PostgreSQL where the tables go
-LOCK = 0x416C6C566973       # the write turn
+LOCK = 0x416C6C566973       # the write turn. If a computer freezes while it has it, PostgreSQL takes it away in 6 s, before the others stop waiting (10 s)
 IDLE, MOST = 8, 24          # open connections kept, and at most
 GONE = {"57P01", "57P02", "57P03", "57P05", "25006", "53300", "55P03", "25P03"}      # closing, starting, read-only, full, or too busy
 
@@ -297,7 +297,7 @@ class Postgres:
             raise Unavailable("Too many operations are waiting for PostgreSQL.")
         k, back = None, False
         try:
-            k = self._take(f"BEGIN; SELECT pg_advisory_xact_lock({LOCK})" if write else "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            k = self._take(f"BEGIN; SET LOCAL idle_in_transaction_session_timeout TO '6s'; SELECT pg_advisory_xact_lock({LOCK})" if write else "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             c = Connection(k)
             try:
                 yield c
