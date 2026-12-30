@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -238,3 +239,24 @@ def test_it_finds_its_own_database_in_the_cluster(monkeypatch, tmp_path):
     for host, want in (("10.1.1.9", "data base"), ("10.1.1.8,10.1.1.7:5433", "web"), ("10.1.1.8", None), ("localhost", None)):
         monkeypatch.setattr(db, "describe", lambda: dict(type="postgresql", host=host, port=5432))
         assert ha.database_inside(hosts) == want, host
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs signals of Unix")
+def test_a_computer_frozen_while_writing_does_not_stop_the_others(base):
+    code = ("import json, os, signal, sys; from app import postgres\n"
+            "with postgres.Postgres(json.loads(sys.stdin.readline())).transaction(True):\n"
+            "    print('IN', flush=True); os.kill(os.getpid(), signal.SIGSTOP)\n")
+    p = subprocess.Popen([sys.executable, "-B", "-c", code], cwd=cf.ROOT_DIR, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        p.stdin.write(json.dumps(where(base)) + "\n")
+        p.stdin.flush()
+        assert p.stdout.readline() == "IN\n"
+        from app import postgres
+        start = time.time()
+        with postgres.Postgres(where(base)).transaction(True) as c:      # waits its turn, without an error
+            assert c.execute("SELECT 1").fetchone()[0] == 1
+        assert time.time() - start < 9.5
+        p.send_signal(signal.SIGCONT)
+        assert "The connection with PostgreSQL was lost" in p.communicate(timeout=20)[1]      # what it was writing is not kept
+    finally:
+        p.kill()
