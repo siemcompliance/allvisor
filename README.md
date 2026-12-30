@@ -147,6 +147,15 @@ Nobody outside the project has audited it. The full list is in [What has been te
 
 Something does not work? [Open an issue](https://github.com/siemcompliance/allvisor/issues). For security problems, [report them in private](SECURITY.md#report-a-problem).
 
+## From the same makers
+
+Separate products, not part of AllVisor:
+
+- [BackupVM](https://www.backupcompliance.com/en/): backups of virtual machines, with automated restore tests.
+- [HighAvailabilityData](https://www.highavailabilitydata.com/?lang=en): high availability for databases.
+- [SIEM Compliance](https://www.siemcompliance.com/?lang=en): a SIEM on your own server.
+- [SIEM Compliance PAM](https://www.siemcompliance.com/productos/pam/?lang=en): privileged access management.
+
 ## License
 
 **AllVisor is free for people and companies, but it is not open source.** You can read the code and use it at work. You may not sell it, offer it as a paid service or distribute changed versions. The exact terms are in [LICENSE](LICENSE).
