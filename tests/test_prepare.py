@@ -44,6 +44,8 @@ exec python3 /simbin/fake-esxcli/esxcli "$@"
 class ESXi:
     def __init__(self, d, name, port, method, new, password=ROOT):
         self.d, self.port = f"{d}/{name}", port
+        os.makedirs("/run/sshd", exist_ok=True)       # sshd does not start without it, nor if others can write in it
+        os.chmod("/run/sshd", 0o755)
         for x in ("sim", "etcssh/keys-root", "vol/volumes/uuid-1", "bin/fake-esxcli"):
             os.makedirs(f"{self.d}/{x}")
         for f, t in (("name", name), ("version", "VMware ESXi 8.0.3 build-1"), ("cpu", "Xeon,6,85,7"), ("free", "99999999999")):
@@ -68,7 +70,6 @@ class ESXi:
         self.p = None
 
     def power_on(self):
-        os.makedirs("/run/sshd", exist_ok=True)
         d = self.d
         self.p = subprocess.Popen(["unshare", "-m", "sh", "-c", f"""mkdir -p /vmfs /simhost /simbin
 mount --bind {d}/vol /vmfs; mount --bind {d}/sim /simhost; mount --bind {d}/bin /simbin

@@ -24,6 +24,8 @@ jobs:
           python -m pip install --only-binary=:all: -r requirements.txt pytest httpx
       # The simulated ESXi hosts need root for their SSH servers
       - run: sudo "$(which python)" -B -m pytest -q tests
+      - if: failure()
+        run: sudo ss -tlnp
   postgresql:
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -37,7 +39,7 @@ jobs:
       - run: |
           export ALLVISOR_TEST_PG="$(sudo tests/lab/postgres.sh /var/tmp/pg 5544)"
           export ALLVISOR_TEST_PG_CUT="$PWD/tests/lab/postgres.sh /var/tmp/pg 5544"
-          sudo -E "$(which python)" -B -m pytest -q tests
+          sudo env ALLVISOR_TEST_PG="$ALLVISOR_TEST_PG" ALLVISOR_TEST_PG_CUT="$ALLVISOR_TEST_PG_CUT" "$(which python)" -B -m pytest -q tests
   desktop:
     strategy:
       fail-fast: false

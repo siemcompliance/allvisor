@@ -188,7 +188,7 @@ def test_ha_over_ssh(panel, admin, lab):
         assert admin(f"connections/{ids[h]}/bmc", B(h))["state"] == "On"
     assert not panel.stored("se&cr'eto")
     admin(f"ha/{k}", dict(mode="confirm", wait=60))
-    wait_for(lambda: all(r["ok"] for r in admin(f"ha/{k}")["requirements"]))
+    wait_for(lambda: all(r["ok"] for r in admin(f"ha/{k}")["requirements"]), what=lambda: [r for r in admin(f"ha/{k}")["requirements"] if not r["ok"]])
     admin(f"ha/{k}", dict(mode="auto", wait=60))
     where = lambda: {n: [h.ip[-1] for h in lab if not h.fall and n in h.order("esxcli --formatter=csv vm process list")] for n in ("mail ñ", "web, with comma")}
     assert where() == {"mail ñ": ["1"], "web, with comma": ["1"]}
