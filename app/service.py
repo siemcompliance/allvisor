@@ -89,7 +89,7 @@ def run(what):
     if what == "install" and not config.CERT:
         from . import tls
         tls.prepare()
-        if not tls.trusted() and sys.stdin.isatty():
+        if not tls.trusted() and system.terminal(sys.stdin):
             tls.trust()
     (_windows if system.WINDOWS else _mac if sys.platform == "darwin" else _linux)(what == "install")
     print(f"{config.APP_NAME} runs as a service at {config.ORIGIN}" if what == "install" else "Service removed. Your data has not been touched.")

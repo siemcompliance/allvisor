@@ -61,7 +61,7 @@ def main():
         except OSError:
             if not config.CERT and tls.is_this_panel():
                 print(f"\nThe panel is already open at {config.ORIGIN}")
-                if sys.stdout.isatty():
+                if system.terminal(sys.stdout):
                     webbrowser.open(config.ORIGIN)
                 return
             raise SystemExit(f"\nTHE PANEL DID NOT START: another program is using port {config.PORT}.\n"
@@ -75,7 +75,7 @@ def main():
         cert, tls_key = tls.for_balancer()
     copies.sign_in()
     from . import main as m
-    if not config.CERT and not config.PROXIES and not tls.trusted() and sys.stdin.isatty():
+    if not config.CERT and not config.PROXIES and not tls.trusted() and system.terminal(sys.stdin):
         tls.trust()
     if config.HTTP_PORT:
         tls.redirect()
@@ -88,7 +88,7 @@ def main():
     print(f"\n  {url}\n\nData in {config.DATA_DIR}. {'' if config.CONTAINER else 'To stop the panel, press Ctrl+C.'}\n", flush=True)
     if config.PROXIES and not config.CERT:
         print(f"The balancer must trust {tls.BALANCER_CA} to talk to this copy.\n", flush=True)
-    if sys.stdout.isatty():
+    if system.terminal(sys.stdout):
         threading.Timer(1.5, webbrowser.open, (url,)).start()
     options = dict(host=config.LISTEN, port=config.PORT, log_level="warning", proxy_headers=False, timeout_graceful_shutdown=6,      # open and silent connections, like those of a balancer, would hold it for 30 s
                 server_header=False, ws="websockets-sansio", ws_max_size=2**22, ws_per_message_deflate=False, ssl_certfile=str(cert), ssl_keyfile=str(tls_key))

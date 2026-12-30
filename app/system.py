@@ -13,6 +13,17 @@ DETACHED = (dict(creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_N
 _FAR = 1 << 30      # on Windows a locked byte cannot be read: one that does not exist is locked
 
 
+def terminal(f):
+    """Is there a person on the other side? Windows says yes of NUL, which is what a service gets, and there nobody would answer a question."""
+    if not f or not f.isatty():
+        return False
+    if WINDOWS:
+        import ctypes
+        import msvcrt
+        return bool(ctypes.windll.kernel32.GetConsoleMode(ctypes.c_void_p(msvcrt.get_osfhandle(f.fileno())), ctypes.byref(ctypes.c_ulong())))
+    return True
+
+
 def lock(f, wait=False):
     """Exclusive lock on an open file, which the system frees if the process dies. -> whether it was obtained"""
     if WINDOWS:
