@@ -3,6 +3,7 @@ because that folder may be synced to a cloud drive."""
 import ipaddress
 import os
 import re
+from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -34,6 +35,12 @@ ORIGIN = (os.environ.get("ALLVISOR_ORIGIN")
           or f"https://localhost:{PORT}").rstrip("/").lower().removesuffix(":443")
 DOMAIN = urlparse(ORIGIN).hostname
 LOCAL = DOMAIN in ("localhost", "127.0.0.1", "::1")
+CONTAINER = bool(os.environ.get("ALLVISOR_CONTAINER"))      # set in the Docker image
+# A container does not know by which address people reach it. If nobody says it, it answers at any IP address, at "localhost" and at the name
+# used to create the first account. An IP address cannot be aimed at this panel by somebody else's website, as a name can.
+ANY = CONTAINER and not os.environ.get("ALLVISOR_ORIGIN") and not os.environ.get("ALLVISOR_PROXIES")
+_NAME_FILE = DATA_DIR / "address"
+_here = ContextVar("here", default=None)      # the address used in the request being answered
 # Balancers in front of the panel: their addresses or networks, separated by commas
 try:
     PROXIES = [ipaddress.ip_network(x.strip(), strict=False) for x in os.environ.get("ALLVISOR_PROXIES", "").split(",") if x.strip()]
@@ -41,12 +48,66 @@ except ValueError as _e:
     raise SystemExit(f"ALLVISOR_PROXIES must have addresses or networks separated by commas: {_e}")
 APP_NAME = "AllVisor"      # the only place where the name is written for the program and its web page
 VERSION = "1.3.1"
-CONTAINER = bool(os.environ.get("ALLVISOR_CONTAINER"))      # set in the Docker image
 
 SESSION_MAX = 8 * 3600       # total length of a session
 SESSION_IDLE = 30 * 60   # without using it
 STEP_UP_TTL = 10 * 60          # how long the second factor is valid for sensitive actions
 CHECK_VALID_FOR = 15 * 60
+
+
+def is_ip(host):
+    try:
+        return bool(ipaddress.ip_address(host.strip("[]")))
+    except ValueError:
+        return False
+
+
+def _split(netloc):
+    """"Name:8701" -> ("name", "https://name:8701"), or (None, None) if it is not an address."""
+    m = re.fullmatch(r"(\[[0-9a-f:.]+\]|[a-z0-9]([a-z0-9._-]{0,250}[a-z0-9])?)(:\d{1,5})?", (netloc or "").lower())
+    return (m[1].strip("[]"), "https://" + m[0].removesuffix(":443")) if m else (None, None)
+
+
+def answers(netloc, first=lambda: False):
+    """The origin (https://…) if the panel answers at that address, or None. first(): is there still no account?"""
+    host, here = _split(netloc)
+    if not host:
+        return None
+    if here == ORIGIN:
+        return here
+    if ANY and (is_ip(host) or host == "localhost" or host == _name() or first()):
+        return here
+    return None
+
+
+def _name():
+    try:
+        return _NAME_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
+def keep_name():
+    """The name by which the first person came in is the one of the panel from then on."""
+    host = urlparse(origin()).hostname
+    if ANY and not is_ip(host) and host != "localhost":
+        _NAME_FILE.write_text(host, encoding="utf-8")
+
+
+def at(here):
+    _here.set(here)
+
+
+def origin():
+    return _here.get() or ORIGIN
+
+
+def domain():
+    return urlparse(origin()).hostname
+
+
+def local():
+    return domain() in ("localhost", "127.0.0.1", "::1")
 
 
 def trusted_proxy(address):
@@ -75,8 +136,8 @@ def prepare():
                          "It contains keys: choose another one with ALLVISOR_DATA.")
     if PROXIES and LOCAL:
         raise SystemExit("With ALLVISOR_PROXIES, ALLVISOR_ORIGIN must be the public address of the balancer: https://name.")
-    # In a container it always listens inside; who can reach it is decided when publishing the port, and only "localhost" is answered
-    if LISTEN not in ("127.0.0.1", "localhost", "::1") and not (CONTAINER and LOCAL) and (LOCAL or not (CERT or PROXIES)):
+    # In a container it always listens inside; who can reach it is decided when publishing the port. Without a certificate it makes its own
+    if LISTEN not in ("127.0.0.1", "localhost", "::1") and not CONTAINER and (LOCAL or not (CERT or PROXIES)):
         raise SystemExit("Opening the panel to the network requires ALLVISOR_ORIGIN and either ALLVISOR_CERT with ALLVISOR_TLS_KEY, or ALLVISOR_PROXIES if there is a balancer in front.")
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)

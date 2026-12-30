@@ -1,5 +1,6 @@
 """What changes from one operating system to another, in one place. The rest of the program does not ask where it runs."""
 import os
+import re
 import subprocess
 import sys
 
@@ -22,6 +23,15 @@ def terminal(f):
         import msvcrt
         return bool(ctypes.windll.kernel32.GetConsoleMode(ctypes.c_void_p(msvcrt.get_osfhandle(f.fileno())), ctypes.byref(ctypes.c_ulong())))
     return True
+
+
+def throwaway(folder):
+    """In a container: is that folder in a volume that Docker made without a name, which nobody would find again?"""
+    try:
+        with open("/proc/self/mountinfo") as f:
+            return any(m[4] == str(folder) and re.search(r"/volumes/[0-9a-f]{64}/_data$", m[3]) for m in map(str.split, f))
+    except OSError:
+        return False
 
 
 def lock(f, wait=False):

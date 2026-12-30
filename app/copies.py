@@ -24,7 +24,7 @@ from .db import database
 BEAT = float(os.environ.get("ALLVISOR_BEAT") or 5)
 ALONE, GONE = BEAT * 4, BEAT * 9
 START = BEAT * 4         # what an order may take to reach a server since it was checked. ALONE + START < GONE
-NAME = re.sub(r"[^\w.-]", "-", os.environ.get("ALLVISOR_NAME") or socket.gethostname())[:60]
+NAME = re.sub(r"[^\w.-]", "-", os.environ.get("ALLVISOR_NAME") or (config.APP_NAME.lower() if config.CONTAINER and re.fullmatch("[0-9a-f]{12}", socket.gethostname()) else socket.gethostname()))[:60]
 
 
 class NotSigned(Exception):

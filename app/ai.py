@@ -136,7 +136,7 @@ def _ok(answer):
 
 # ---------- requests ----------
 def link(i):
-    return f"{config.ORIGIN}/#/ai?r={i}"
+    return f"{config.origin()}/#/ai?r={i}"
 
 
 def _prepare(req, act, given, who=None):
@@ -316,7 +316,7 @@ def everything(s=Depends(person("viewer"))):
     with database() as c:
         p = policy(c)
         l = c.execute('SELECT a.*, u.name AS owner, u.role AS has FROM ai_access a JOIN users u ON u.id=a.user_id ORDER BY a.created DESC').fetchall()
-        return dict(p, url=config.ORIGIN + "/mcp", days=DAYS, max_days=MAX_DAYS, categories=[[k, v[0]] for k, v in ALLOWABLE.items()], local=config.LOCAL, own_ca=bool(_authority()),
+        return dict(p, url=config.origin() + "/mcp", days=DAYS, max_days=MAX_DAYS, categories=[[k, v[0]] for k, v in ALLOWABLE.items()], local=config.local(), own_ca=bool(_authority()),
                     accesses=[dict({k: a[k] for k in ("id", "name", "owner", "created", "expires", "seen", "ip", "client")}, role=min(a["has"], a["role"], key=LEVEL.get), mine=a["user_id"] == s["user_id"], expired=a["expires"] < time.time()) for a in l if a["user_id"] == s["user_id"] or s["role"] == "admin"],
                     requests=[view(_settle(c, r)) for r in c.execute("SELECT * FROM ai_requests WHERE state<>'preparing' ORDER BY created DESC LIMIT 200").fetchall() if r["user"] == s["name"] or s["role"] == "admin"][:100])
 

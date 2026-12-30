@@ -109,8 +109,10 @@ def _pem_key(k):
 def _create():
     DIR.mkdir(mode=0o700, exist_ok=True)
     names = ["localhost"], [ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("::1")]
-    ka, ca = _authority(f"{config.APP_NAME} (this computer only, {dt.date.today():%Y-%m-%d})", DAYS, names)
-    _leaf(ka, ca, "localhost", names, CERT, KEY)
+    if not config.LOCAL:
+        names[config.is_ip(config.DOMAIN)].append(ipaddress.ip_address(config.DOMAIN) if config.is_ip(config.DOMAIN) else config.DOMAIN)
+    ka, ca = _authority(f"{config.APP_NAME} ({'this computer only' if config.LOCAL else config.DOMAIN[:30]}, {dt.date.today():%Y-%m-%d})", DAYS, names)
+    _leaf(ka, ca, config.DOMAIN[:60], names, CERT, KEY)
     _save(CA, ca.public_bytes(PEM))
 
 
@@ -146,7 +148,7 @@ def _valid():
     try:
         ssl.create_default_context(ssl.Purpose.CLIENT_AUTH).load_cert_chain(CERT, KEY)
         c = _read(CERT)
-        return _days(c) >= 30 and c.issuer == _read(CA).subject
+        return _days(c) >= 30 and c.issuer == _read(CA).subject and _covers(c, config.DOMAIN)
     except (OSError, ValueError, ssl.SSLError):
         return False
 
@@ -169,7 +171,7 @@ def prepare():
     if not config.CERT:
         if config.PROXIES:
             return None, None      # for_balancer(), when the database is open
-        if config.DOMAIN != "localhost":
+        if config.DOMAIN != "localhost" and not config.CONTAINER:
             raise SystemExit(f"To use {config.ORIGIN}, ALLVISOR_CERT and ALLVISOR_TLS_KEY are needed.")
         if not _valid():
             _create()

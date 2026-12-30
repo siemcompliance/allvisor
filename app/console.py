@@ -72,7 +72,7 @@ def prepare(conn, token, path, s):
 @router.websocket("/api/screen/{ticket_id}")
 async def screen(ws: WebSocket, ticket_id: str):
     # Another website cannot open it: it requires the panel's origin, the session and a single-use pass of that same person
-    s = await asyncio.to_thread(auth.read, ws) if ws.headers.get("origin") == config.ORIGIN else None
+    s = await asyncio.to_thread(auth.read, ws) if ws.headers.get("origin", "-") == config.answers(ws.headers.get("host")) else None
     p = await asyncio.to_thread(_pass, ticket_id) if s else None
     if not s or s["stage"] != "complete" or LEVEL[s["role"]] < LEVEL["operator"] or not p or p["user"] != s["user_id"]:
         await ws.close(4403)

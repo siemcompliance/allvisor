@@ -15,6 +15,14 @@ from . import config, db, postgres, system
 from .db import Failed
 
 PATH = Path(os.environ["ALLVISOR_DATABASE_FILE"]).absolute() if os.environ.get("ALLVISOR_DATABASE_FILE") else None
+ABSENT = None
+if PATH and config.CONTAINER:      # the image always says where the file would be. If nobody put it there, there is no file: the data begins in the volume
+    try:
+        PATH.lstat()
+    except FileNotFoundError:
+        ABSENT, PATH = PATH, None
+    except OSError:
+        pass
 KEYS = ("type", "host", "port", "database", "user", "password", "password_file", "ca", "ca_file", "fingerprint", "sslmode")
 MARK = config.DATA_DIR / "database-in-use.json"
 NAMES = {"postgresql": "PostgreSQL", "sqlite": "a file"}
@@ -152,7 +160,7 @@ def agree(e):
         if m["type"] == "sqlite" and not _inside(db.SQLite(db.sqlite_file()))[0]:
             return
         if not PATH:
-            raise Failed(f"{said}, as said by a YAML file that is no longer given. Set ALLVISOR_DATABASE_FILE again.")
+            raise Failed(f"{said}, as said by a YAML file that is no longer given. " + (f"Put {ABSENT} back." if ABSENT else "Set ALLVISOR_DATABASE_FILE again."))
         how = ("To take it there: python -m app database move" if m["type"] == "sqlite" or postgres.FILE.exists() else
                f"To bring it back to a file, leave {PATH.name} as it was and run: python -m app database sqlite")
         raise Failed(f"{said}, but {PATH} says {'PostgreSQL' if e.shared else 'sqlite'}. Nothing has been changed.\n{how}")

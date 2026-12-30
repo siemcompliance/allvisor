@@ -64,19 +64,31 @@ app.include_router(ai.router)
 app.include_router(mcp.router)
 
 
+_ready = False
+
+
+def _first():
+    """Is there still nobody? Once there is, it is not asked again."""
+    global _ready
+    _ready = _ready or configured()
+    return not _ready
+
+
 @app.middleware("http")
 async def protect(req: Request, follow):
     if req.url.path == "/api/health":      # the balancer asks by the address of each copy
         return await follow(req)
     host = req.headers.get("host", "")
-    if host != urlparse(config.ORIGIN).netloc:
+    here = config.answers(host, _first)
+    if not here:
         if req.method == "GET" and host.split(":")[0] == "127.0.0.1" and config.DOMAIN == "localhost":
             return Response(status_code=307, headers={"Location": config.ORIGIN + "/"})  # passkeys require "localhost"
-        return JSONResponse({"error": "Address not allowed."}, 421)
+        return JSONResponse({"error": f"{config.APP_NAME} does not answer at this address." + (" Use the IP address of the server, or say this one in ALLVISOR_ORIGIN." if config.ANY else f" Use {config.ORIGIN}, or change ALLVISOR_ORIGIN.")}, 421)
+    config.at(here)
     if req.method not in ("GET", "HEAD"):
         o = req.headers.get("origin")
         # An AI assistant brings a token of its own, which a browser never sends by itself
-        if (req.headers.get("x-panel") != "1" and req.url.path != "/mcp") or (o and o != config.ORIGIN):
+        if (req.headers.get("x-panel") != "1" and req.url.path != "/mcp") or (o and o != here):
             return JSONResponse({"error": "Request rejected."}, 403)
         if closing.asked() and not req.url.path.startswith(closing.SIGN_IN):
             return JSONResponse({"error": "This copy of the panel is about to close: it is only waiting for what is under way. Nothing new has been started. Try again when it is open."}, 503)
@@ -84,7 +96,7 @@ async def protect(req: Request, follow):
     r.headers.update({"Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff",
                       "Referrer-Policy": "no-referrer",
                       "Cache-Control": "no-store" if req.url.path.startswith(("/api", "/mcp")) else "no-cache"})
-    if not config.LOCAL:   # on localhost it would affect every port and break other programs
+    if not config.LOCAL and (config.CERT or config.PROXIES):   # on localhost it would affect every port and break other programs; with a certificate of its own, nobody could accept it
         r.headers["Strict-Transport-Security"] = "max-age=31536000"
     return r
 
@@ -142,7 +154,8 @@ def initial_code():
     with database(write=True) as c:
         code = secret_value(c, "initial-code")
         if not code:
-            code = INITIAL_CODE.read_text().strip() if INITIAL_CODE.exists() else secrets.token_urlsafe(18)
+            abc = "abcdefghjkmnpqrstuvwxyz23456789"      # it may have to be typed from the screen of a server
+            code = INITIAL_CODE.read_text().strip() if INITIAL_CODE.exists() else "-".join("".join(secrets.choice(abc) for _ in range(5)) for _ in range(4))
             save_secret(c, "initial-code", code)
     INITIAL_CODE.unlink(missing_ok=True)
     system.private_file(INITIAL_CODE, code.encode())
@@ -152,7 +165,7 @@ def initial_code():
 @app.get("/api/state")
 def state(req: Request):
     s = auth.read(req)
-    r = dict(app=config.APP_NAME, version=config.VERSION, configured=configured(), stage=None)
+    r = dict(app=config.APP_NAME, version=config.VERSION, configured=configured(), stage=None, container=config.CONTAINER)
     if s:
         with database() as c:
             r.update(stage=s["stage"], user=s["name"], role=s["role"], source=s["source"],
@@ -167,8 +180,8 @@ def initial(req: Request, resp: Response, d: dict = Body()):
     auth.spend_attempt(ip(req), "initial")
     with database() as c:
         good = secret_value(c, "initial-code") or ""
-    if not good or not secrets.compare_digest(good.encode(), str(d.get("initial", "")).encode()):
-        raise error(403, "The initial setup link is not valid. Use the one shown when the panel starts.")
+    if not good or not secrets.compare_digest(good.encode(), str(d.get("initial", "")).strip().encode()):
+        raise error(403, "That is not the setup code. Use the one shown when the panel starts.")
     name = text(d, "name", 60)
     hash_ = auth.validate_password(str(d.get("password", "")), name)
     with database(write=True) as c:
@@ -180,6 +193,7 @@ def initial(req: Request, resp: Response, d: dict = Body()):
         c.execute("DELETE FROM secrets WHERE key='initial-code'")
         audit(c, name, ip(req), "Initial setup", "First administrator created")
     INITIAL_CODE.unlink(missing_ok=True)
+    config.keep_name()
     dbfile.remember(db.engine())
     return dict(stage="enroll")
 
