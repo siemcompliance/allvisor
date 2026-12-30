@@ -29,6 +29,29 @@ It asks for the password. For a new installation do the same: start with the fil
 
 To go back: **Database > Back to a file**, which brings today's data, or `./start.sh database sqlite`. With `--original` it returns to the file as it was on the day of the move, and what was done since stays only in PostgreSQL.
 
+### Set the database from a file
+
+If you prefer that nobody changes the database from the panel, write it in a YAML file and give its path in `ALLVISOR_DATABASE_FILE`, as a variable or in `allvisor.env`. With Docker it is always done like this.
+
+```yaml
+type: postgresql
+host: db.example.com
+port: 5432
+database: allvisor
+user: allvisor
+password_file: /path/to/the/password
+ca_file: postgres-ca.pem
+```
+
+- **AllVisor reads it when it starts and never writes in it.** It rules over anything saved before, and the panel shows the database without letting anyone change it.
+- `type: sqlite`, alone, keeps the data in a file, in the data folder.
+- `host` accepts several: `[db1.example.com, "db2.example.com:5433"]`.
+- The password can be in its own file (`password_file`) or here (`password`, between single quotes).
+- For the certificate: nothing if a public authority signed it, `ca_file` (or `ca`, with the PEM), or `fingerprint`, its SHA-256. If it is missing, AllVisor does not start and tells you the fingerprint it found.
+- Paths are relative to the folder of the YAML.
+
+**A mistake never opens an empty panel.** The data folder remembers where its data is. If the file points to another database, or to an empty one, AllVisor does not start and says what it expected. To take the data to the database that the file says, with the panel closed: `./start.sh database move`. The same if you change from PostgreSQL to `sqlite`, except when the panel already works with the file: then run `./start.sh database sqlite` first, and change the file afterwards.
+
 ### Where to put PostgreSQL
 
 **Not in a VM of the servers AllVisor protects.** If that host fails, the panel loses its database at the worst moment and cannot restart anything. The panel warns you if it finds it there before turning on high availability.
@@ -96,7 +119,7 @@ Two copies do not protect you from losing what they share:
 
 If the tables do not change, which is the usual case and the release notes say so, update the copies one by one. If they do, close them all, update them and open them: the new version refuses to start while an old one is still open, and an old one refuses to open a newer database.
 
-Before closing a copy, check that it is not in the middle of a migration.
+Before closing a copy, check that it is not in the middle of a migration: `./start.sh busy`. In a container, the copy waits for it by itself.
 
 ### Limits
 

@@ -411,16 +411,23 @@ def configured():
         e = Postgres(read())
     except Exception as x:
         raise SystemExit(f"{FILE} cannot be read with this master-key ({type(x).__name__}).")
+    return wait_for(e, FILE)
+
+
+def wait_for(e, file):
     finish, said = time.time() + float(os.environ.get("ALLVISOR_DATABASE_WAIT") or 60), False
     while True:
         try:
             e.server()
             return e
-        except (Failed, Unknown) as x:
+        except Unknown as x:
+            more = f"\nIf you recognize that certificate, add this line to {file}:\n  fingerprint: {x.fingerprint}" if file != FILE else ""
+            raise SystemExit(f"\n{config.APP_NAME} DID NOT START. {x}{more}")
+        except Failed as x:
             raise SystemExit(f"\n{config.APP_NAME} DID NOT START. {x}")
         except Unavailable as x:
             if time.time() > finish:
-                raise SystemExit(f"\n{config.APP_NAME} DID NOT START: it cannot reach its database. {x}\nThe settings are in {FILE}. To see the options: python -m app database")
+                raise SystemExit(f"\n{config.APP_NAME} DID NOT START: it cannot reach its database. {x}\nThe settings are in {file}.")
             if not said:
                 print(f"Waiting for the database. {x}", flush=True)
                 said = True

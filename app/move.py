@@ -19,7 +19,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-from . import config, copies, db, postgres, system
+from . import config, copies, db, dbfile, postgres, system
 from .db import Failed, Unavailable
 
 KIND = {"INTEGER": int, "REAL": float, "TEXT": str, "BLOB": bytes}
@@ -162,6 +162,7 @@ def _switch(to, keep):
     keep()
     before = db.engine()
     db.use(to)
+    dbfile.remember(to)
     before.close()
 
 
@@ -198,7 +199,7 @@ def to_postgres(o, who, address=None, say=lambda *x: None):
         count = copy(a, b, say)
         with b.transaction(True) as c:
             db.audit(c, who, address, "Data moved to PostgreSQL", f"{o['host']}, database {o['database']}. {sum(count.values())} rows, checked one by one. The original stays in {db.sqlite_file()}")
-        _switch(b, lambda: postgres.save(o))
+        _switch(b, lambda: dbfile.PATH or postgres.save(o))
         if copies.me.id:
             copies.sign_in()
     return count
@@ -234,7 +235,8 @@ def to_sqlite(who, address=None, say=lambda *x: None):
                 if x.exists():
                     os.replace(x, f.with_name(f"panel.before-{t}.db{n}"))
             os.replace(new, f)
-            os.replace(postgres.FILE, postgres.FILE.with_name(f"database.before-{t}.json"))
+            if postgres.FILE.exists():
+                os.replace(postgres.FILE, postgres.FILE.with_name(f"database.before-{t}.json"))
         old = copies.me.id
         _switch(db.SQLite(f), keep)
         db.prepare_engine(db.engine())
@@ -255,7 +257,7 @@ def invitation():
     abc = "abcdefghjkmnpqrstuvwxyz23456789"
     phrase = "-".join("".join(secrets.choice(abc) for _ in range(5)) for _ in range(5))
     salt, n = os.urandom(16), os.urandom(12)
-    d = dict(database=postgres.read(), key=base64.b64encode((config.DATA_DIR / "master-key").read_bytes()).decode(), origin=config.ORIGIN, until=time.time() + JOIN_FOR)
+    d = dict(database=db.engine().o, key=base64.b64encode((config.DATA_DIR / "master-key").read_bytes()).decode(), origin=config.ORIGIN, until=time.time() + JOIN_FOR)
     e = base64.b64encode
     return json.dumps({"for": config.APP_NAME, "version": 1, "salt": e(salt).decode(), "data": e(n + _key(phrase, salt).encrypt(n, json.dumps(d).encode(), b"join")).decode()}, indent=1), phrase
 
@@ -281,10 +283,18 @@ def join(text, phrase):
         system.private_file(f, key)
     try:
         db.load_key()
-        e = postgres.Postgres(postgres.check(x["database"]))
+        y = dbfile.read()
+        if y and y["type"] != "postgresql":
+            raise CannotMove(f"{dbfile.PATH} says sqlite. To share the data it must say which PostgreSQL the others use.")
+        o = y or postgres.check(x["database"])
+        e = dbfile.engine(o) if y else postgres.Postgres(o)
+        if e.empty():
+            raise CannotMove("That database is empty: it is not the one of the installation that made the invitation.")
         db.prepare_engine(e)
+        dbfile.remember(e)
         e.close()
-        postgres.save(postgres.check(x["database"]))
+        if not y:
+            postgres.save(o)
     except BaseException:
         if created:
             f.unlink(missing_ok=True)
@@ -297,6 +307,7 @@ HELP = """python -m app database                                        where th
 python -m app database postgresql postgresql://USER@HOST:5432/DATABASE   move it to PostgreSQL. It asks for the password
       --ca FILE              authority that signed the server's certificate (PEM)
       --fingerprint SHA256   or accept exactly that certificate
+python -m app database move                                   if a YAML file says which database to use: take the data of this folder to it
 python -m app database sqlite                                 bring it back to a file, with today's data
 python -m app database sqlite --original                      go back to the file from before moving, as it was that day
 python -m app database invite FILE                            create the file with which another computer joins"""
@@ -319,8 +330,40 @@ def console(args):
     try:
         _console(args)
     except (CannotMove, Failed, Unavailable, postgres.Unknown) as e:
-        tail = f"\nIf you recognize that certificate, repeat it adding: --fingerprint {e.fingerprint}" if isinstance(e, postgres.Unknown) else ""
+        tail = "" if not isinstance(e, postgres.Unknown) else (f"\nIf you recognize that certificate, add this line to {dbfile.PATH}:\n  fingerprint: {e.fingerprint}" if dbfile.PATH
+                                                               else f"\nIf you recognize that certificate, repeat it adding: --fingerprint {e.fingerprint}")
         raise SystemExit(f"NOT DONE. {e}{tail}")
+
+
+def _to_what_the_file_says():
+    """The data of this folder goes to the database of the YAML file."""
+    _closed()
+    y = dbfile.read()
+    if not y:
+        raise CannotMove("There is no YAML file: set ALLVISOR_DATABASE_FILE.")
+    m = dbfile.mark() or dict(type="postgresql" if postgres.FILE.exists() else "sqlite")
+    if m["type"] == y["type"]:
+        db.init()
+        raise CannotMove("The data is already where the file says." if y["type"] == "sqlite" else
+                         "The data is already in PostgreSQL. To take it to another PostgreSQL, use its own tools (pg_dump and pg_restore) with the panel closed, and change the file.")
+    db.load_key(False)
+    if y["type"] == "postgresql":
+        if not db.sqlite_file().exists():
+            raise CannotMove(f"There is no data to move in {config.DATA_DIR}.")
+        a = db.SQLite(db.sqlite_file())
+        db.use(a)
+        db.prepare_engine(a)
+        copies.me.home = copies._home()
+        n = to_postgres(y, "console", "console")
+        print(f"Done: {n['users']} accounts, {n['connections']} servers and {n['audit_log']} log entries moved to PostgreSQL and checked, {sum(n.values())} rows in all.\nThe original stays untouched in {db.sqlite_file()}.\n"
+              f"IMPORTANT: the key of the saved passwords is not in PostgreSQL. Keep a copy of {config.DATA_DIR / 'master-key'} somewhere else, never next to the copies of the database.")
+        return
+    if not postgres.FILE.exists():
+        raise CannotMove(f"To bring the data from PostgreSQL, leave {dbfile.PATH.name} as it was before, run \"python -m app database sqlite\" and then write \"type: sqlite\" in it.")
+    db.use(postgres.configured())
+    db.prepare_engine(db.engine())
+    n = to_sqlite("console", "console")
+    print(f"Done: {sum(n.values())} rows moved to {db.sqlite_file()} and checked. The PostgreSQL database has not been deleted.")
 
 
 def _console(args):
@@ -335,14 +378,23 @@ def _console(args):
     what = args[1] if len(args) > 1 else ""
     if not what:
         config.prepare()
-        if postgres.FILE.exists():
+        y = dbfile.read()
+        if y:
+            pg = y["type"] == "postgresql"
+            print((f"PostgreSQL at {', '.join(f'{h}:{p}' for h, p in postgres.hosts(y))}, database {y['database']}, user {y['user']}." if pg else f"SQLite, in {db.sqlite_file()}.")
+                  + f"\nSaid by {dbfile.PATH}, which {config.APP_NAME} only reads.\n\n{HELP}")
+        elif postgres.FILE.exists():
             db.load_key(False)
             d = postgres.Postgres(postgres.read()).describe()
             print(f"PostgreSQL at {', '.join(f'{h}:{p}' for h, p in postgres.hosts(d))}, database {d['database']}, user {d['user']}.\n\n{HELP}")
         else:
             print(f"SQLite, in {db.sqlite_file()}.\n\n{HELP}")
         return
+    if what == "move" and len(args) == 2:
+        return _to_what_the_file_says()
     if what == "postgresql" and len(args) > 2:
+        if dbfile.PATH:
+            raise CannotMove(f"{dbfile.PATH} says which database is used. Write the new one there and then run: python -m app database move")
         u, o = urlparse(args[2]), {}
         if u.scheme not in ("postgresql", "postgres") or not u.hostname or not u.username or len(u.path) < 2:
             raise SystemExit("The address must look like postgresql://USER@HOST:5432/DATABASE")
@@ -368,17 +420,22 @@ def _console(args):
         return
     if what == "sqlite" and args[2:] == ["--original"]:
         _closed()
-        if not postgres.FILE.exists() or not db.sqlite_file().exists():
+        y, m = dbfile.read(), dbfile.mark()
+        if y and y["type"] != "sqlite":
+            raise CannotMove(f"First write \"type: sqlite\", alone, in {dbfile.PATH}.")
+        if not (postgres.FILE.exists() or m and m["type"] == "postgresql") or not db.sqlite_file().exists():
             raise CannotMove("There is no original to go back to.")
-        t = postgres.FILE.with_name(f"database.before-{time.strftime('%Y-%m-%d-%H%M%S')}.json")
-        os.replace(postgres.FILE, t)
+        if postgres.FILE.exists():
+            os.replace(postgres.FILE, postgres.FILE.with_name(f"database.before-{time.strftime('%Y-%m-%d-%H%M%S')}.json"))
+        dbfile.remember(db.SQLite(db.sqlite_file()))
         print(f"Done. From now on {db.sqlite_file()} is used, as it was before moving. What was done since then stays only in PostgreSQL.\nMake sure that no other copy is still open on that database: two panels must not watch the same servers.")
         return
     if what == "sqlite" and len(args) == 2:
         _closed()
         db.init()
         n = to_sqlite("console", "console")
-        print(f"Done: {sum(n.values())} rows moved and checked. The PostgreSQL database has not been deleted.")
+        print(f"Done: {sum(n.values())} rows moved and checked. The PostgreSQL database has not been deleted."
+              + (f"\nNow leave only \"type: sqlite\" in {dbfile.PATH}: it does not start until the file says the same." if dbfile.PATH else ""))
         return
     if what == "invite" and len(args) == 3:
         config.prepare()

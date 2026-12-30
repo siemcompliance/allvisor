@@ -1,0 +1,46 @@
+# AllVisor with Docker. Guide: docs/docker.md
+# This file does not have to be changed: what is yours goes in .env, config/database.yaml and secrets/.
+name: allvisor
+
+services:
+  allvisor:
+    image: ${ALLVISOR_IMAGE:-siemcompliance/allvisor:1.3.0}
+    hostname: ${ALLVISOR_NAME:-allvisor}      # the name of this copy
+    ports:
+      - "${ALLVISOR_PUBLISH:-127.0.0.1:8701}:8701"      # only this computer, unless .env says otherwise
+    environment:
+      ALLVISOR_ORIGIN: ${ALLVISOR_ORIGIN:-https://localhost:8701}
+      ALLVISOR_CERT: ${ALLVISOR_CERT:-}
+      ALLVISOR_TLS_KEY: ${ALLVISOR_TLS_KEY:-}
+      ALLVISOR_PROXIES: ${ALLVISOR_PROXIES:-}
+      ALLVISOR_NAME: ${ALLVISOR_NAME:-allvisor}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - data:/data      # master-key, certificates, journals of the migrations. Without master-key the saved credentials are lost
+      - ./config:/etc/allvisor:ro      # database.yaml, and your certificates if you use them. AllVisor cannot write here
+    secrets:
+      - database_password
+    extra_hosts:
+      - host.docker.internal:host-gateway      # to reach a PostgreSQL on this same computer
+    restart: unless-stopped
+    # When it is asked to stop in the middle of a migration, it finishes it first. A VM can take hours to copy
+    stop_grace_period: 24h
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "5"}
+
+volumes:
+  data:
+    # Created by hand, so that "docker compose down -v" cannot delete it: docker volume create allvisor-data
+    name: ${ALLVISOR_VOLUME:-allvisor-data}
+    external: true
+
+secrets:
+  database_password:
+    file: ./secrets/database_password

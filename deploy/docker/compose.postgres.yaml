@@ -1,0 +1,56 @@
+# Optional: a PostgreSQL of its own, for whoever does not have one. It is a single server: if you need it to survive a failure, use yours.
+# In .env:  COMPOSE_FILE=compose.yaml:compose.postgres.yaml        In config/database.yaml:  host: postgres  and  ca_file: /certificate/server.crt
+services:
+  # AllVisor only talks to PostgreSQL encrypted. This makes the certificate the first time, and ends
+  postgres-certificate:
+    image: &postgres postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+    user: root
+    network_mode: none
+    restart: "no"
+    volumes:
+      - certificate:/certificate
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        cd /certificate
+        [ -s server.crt ] && exit 0
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj /CN=postgres \
+          -addext subjectAltName=DNS:postgres -keyout server.key -out new.crt
+        chown postgres:postgres server.key
+        chmod 600 server.key
+        chmod 644 new.crt
+        mv new.crt server.crt
+
+  postgres:
+    image: *postgres
+    command: [postgres, -c, ssl=on, -c, ssl_cert_file=/certificate/server.crt, -c, ssl_key_file=/certificate/server.key]
+    environment:
+      POSTGRES_USER: allvisor
+      POSTGRES_DB: allvisor
+      POSTGRES_PASSWORD_FILE: /run/secrets/database_password
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - certificate:/certificate:ro
+    secrets:
+      - database_password
+    depends_on:
+      postgres-certificate: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, pg_isready, -U, allvisor, -h, 127.0.0.1]
+      interval: 10s
+      start_period: 60s
+    restart: unless-stopped
+    stop_grace_period: 1m
+
+  allvisor:
+    volumes:
+      - certificate:/certificate:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+
+volumes:
+  postgres:
+    name: ${ALLVISOR_POSTGRES_VOLUME:-allvisor-postgres}
+    external: true
+  certificate:

@@ -30,11 +30,17 @@ They are downloaded from PyPI, unmodified, in a folder of their own. You can rep
 
 | License | Packages |
 |---|---|
-| MIT, MIT-0 | annotated-doc, annotated-types, anyio, argon2-cffi, argon2-cffi-bindings, asn1crypto, cbor2, cffi, fastapi, h11, pydantic, pydantic_core, PyOTP, scramp, truststore, typing-inspection |
+| MIT, MIT-0 | annotated-doc, annotated-types, anyio, argon2-cffi, argon2-cffi-bindings, asn1crypto, cbor2, cffi, fastapi, h11, pydantic, pydantic_core, PyOTP, PyYAML, scramp, truststore, typing-inspection |
 | BSD | click, idna, invoke, pg8000, pyasn1, pyasn1_modules, pycparser, python-dateutil, segno, starlette, uvicorn, webauthn, websockets |
 | Apache-2.0 | bcrypt, cryptography (or BSD), opentelemetry-api, PyNaCl, pyOpenSSL, tzdata |
 | LGPL | ldap3 (LGPL-3.0), paramiko (LGPL-2.1) |
 | PSF-2.0 | typing_extensions |
+
+## The Docker image
+
+It is built on [Ubuntu 24.04](https://hub.docker.com/_/ubuntu), with Python, OpenSSH, tini and other packages of Ubuntu, unmodified, and the Python packages of the table above. Each one keeps its license, in `/usr/share/doc` and in `/opt/venv` inside the image. Their source code is in Ubuntu's archive (`apt-get source`), for each exact version, and at [Launchpad](https://launchpad.net/ubuntu). Some are under the GPL or the LGPL: you can copy, change and replace them.
+
+The optional PostgreSQL is its own official image. Docker downloads it from its publishers.
 
 ## Images of Linux
 

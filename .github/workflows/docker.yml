@@ -1,0 +1,46 @@
+# Builds the image, tests it for real and, only then, publishes it on Docker Hub. Runs when a tag like v1.3.0 is pushed.
+# Needs two secrets of the repository: DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (Read & Write)
+name: Docker image
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+concurrency: docker-image
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      IMAGE: siemcompliance/allvisor
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.13"}
+      - name: The tag, the program and the image say the same version
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          grep -qx "VERSION = \"$V\"" app/config.py
+          grep -q "image.version=\"$V\"" Dockerfile
+          grep -q "siemcompliance/allvisor:$V}" deploy/docker/compose.yaml
+          echo "V=$V" >> "$GITHUB_ENV"
+      - name: Build and test
+        run: |
+          docker build -t allvisor:test .
+          python -m pip install --only-binary=:all: -r requirements.txt pytest httpx
+          sudo ALLVISOR_TEST_DOCKER=allvisor:test "$(which python)" -B -m pytest -q tests/test_docker.py
+      - name: Publish, for x86-64 and ARM
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          docker login -u "$DOCKERHUB_USERNAME" --password-stdin <<< "$DOCKERHUB_TOKEN"
+          docker run --rm --privileged tonistiigi/binfmt --install arm64
+          docker buildx create --use
+          docker buildx build --platform linux/amd64,linux/arm64 --sbom=true -t "$IMAGE:$V" -t "$IMAGE:latest" --push .
+          docker logout
+      - name: What people will download
+        run: |
+          docker buildx imagetools inspect "$IMAGE:$V"
+          docker pull "$IMAGE:$V"
+          ALLVISOR_TEST_DOCKER="$IMAGE:$V" python -B -m pytest -q tests/test_docker.py -k inside

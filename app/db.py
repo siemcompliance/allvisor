@@ -258,10 +258,14 @@ def engine():
 
 
 # ---------- opening ----------
-def load_key(create=True):
+def load_key(create=True, used=False):
     global _key
     f = config.DATA_DIR / "master-key"
     if not f.exists():
+        if used:
+            raise SystemExit(f"\n{config.APP_NAME} DID NOT START. {f} is missing, and this database already has data encrypted with it. Nothing has been changed, and no other key has been created.\n"
+                             "Put there the master-key of the installation that uses this database, from its data folder or its backup. Without it, the saved credentials cannot be recovered.\n"
+                             f"If nobody has used that database yet, empty it to begin again: DROP SCHEMA allvisor CASCADE;")
         if not create or sqlite_file().exists() or (config.DATA_DIR / "database.json").exists():
             raise SystemExit(f"{f} is missing. Without that file the saved credentials cannot be read.")
         system.private_file(f, os.urandom(32))
@@ -269,10 +273,24 @@ def load_key(create=True):
 
 
 def init():
-    load_key()
-    from . import postgres
-    use(postgres.configured() or SQLite(sqlite_file()))
-    prepare_engine(_engine)
+    from . import dbfile, postgres
+    try:
+        d = dbfile.read()
+        if d:      # nothing is created until it is known that the database is the right one
+            e = dbfile.engine(d)
+            e.shared and postgres.wait_for(e, dbfile.PATH)
+            dbfile.agree(e)
+            load_key(used=e.shared and e.stored_version() is not None)
+        else:
+            if not postgres.FILE.exists():
+                dbfile.agree(SQLite(sqlite_file()))
+            load_key()
+            e = postgres.configured() or SQLite(sqlite_file())
+        use(e)
+        prepare_engine(e)
+        dbfile.remember(e)
+    except Failed as x:
+        raise SystemExit(f"\n{config.APP_NAME} DID NOT START. {x}")
 
 
 def prepare_engine(e):
@@ -303,6 +321,8 @@ def prepare_engine(e):
                                  f"{config.DATA_DIR / 'master-key'}, the one of the computer where it was created.")
         else:
             save_secret(c, "key-check", "ok")
+        if not setting(c, "installation"):
+            save_setting(c, "installation", os.urandom(16).hex())
 
 
 def encrypt(text, purpose):

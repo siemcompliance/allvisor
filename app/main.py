@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as HTTPError
 
-from . import ai, auth, changes, db, copies, datacenters, config, console, demo, directory, ha, gateway, mcp, prepare, proxmox, routes_database, routes_ha, ssh, jobs, system
+from . import ai, auth, changes, closing, db, dbfile, copies, datacenters, config, console, demo, directory, ha, gateway, mcp, prepare, proxmox, routes_database, routes_ha, ssh, jobs, system
 from .auth import error, ip, role, session, text
 from .db import setting, audit, database, save_setting, save_secret, secret_value
 
@@ -78,6 +78,8 @@ async def protect(req: Request, follow):
         # An AI assistant brings a token of its own, which a browser never sends by itself
         if (req.headers.get("x-panel") != "1" and req.url.path != "/mcp") or (o and o != config.ORIGIN):
             return JSONResponse({"error": "Request rejected."}, 403)
+        if closing.asked() and not req.url.path.startswith(closing.SIGN_IN):
+            return JSONResponse({"error": "This copy of the panel is about to close: it is only waiting for what is under way. Nothing new has been started. Try again when it is open."}, 503)
     r = await follow(req)
     r.headers.update({"Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff",
                       "Referrer-Policy": "no-referrer",
@@ -128,7 +130,7 @@ def health():
     try:
         with database() as c:
             c.execute("SELECT 1").fetchone()
-        ok = copies.healthy()
+        ok = copies.healthy() and not closing.asked()
     except db.ERRORS:
         ok = False
     return JSONResponse({"ok": ok}, 200 if ok else 503, headers={"Cache-Control": "no-store"})
@@ -178,6 +180,7 @@ def initial(req: Request, resp: Response, d: dict = Body()):
         c.execute("DELETE FROM secrets WHERE key='initial-code'")
         audit(c, name, ip(req), "Initial setup", "First administrator created")
     INITIAL_CODE.unlink(missing_ok=True)
+    dbfile.remember(db.engine())
     return dict(stage="enroll")
 
 

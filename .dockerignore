@@ -1,0 +1,11 @@
+# Only what the image needs goes to the builder: nothing of yours can end up inside by mistake
+*
+!LICENSE
+!THIRD-PARTY.md
+!requirements.txt
+!licenses
+!web
+!app
+**/__pycache__
+**/*.pyc
+**/.DS_Store

@@ -40,10 +40,12 @@ class Copy:
     others = 0
     abstains = 0.0     # until when it does not want to be the one that watches
     error = ""
+    busy = 0           # changes under way in this process
 
 
 me = Copy()
 _mine = threading.local()
+_count = threading.Lock()
 _orphans, _on_lead = [], []
 _latch = None
 
@@ -190,9 +192,13 @@ def working(mark=None):
     """The block is a job of this copy as it is signed in now. If it is struck off halfway, start() and note() fail inside."""
     before = getattr(_mine, "mark", None)
     _mine.mark = mark or me.id
+    with _count:
+        me.busy += 1
     try:
         yield _mine.mark
     finally:
+        with _count:
+            me.busy -= 1
         _mine.mark = before
 
 

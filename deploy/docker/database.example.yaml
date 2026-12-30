@@ -1,0 +1,14 @@
+# The database of AllVisor. Copy to config/database.yaml. AllVisor reads this file when it starts and never writes in it.
+
+type: postgresql            # or "type: sqlite", alone: a file in the data volume, for a single copy
+host: db.example.com        # several, if it has replicas: [db1.example.com, "db2.example.com:5433"]. The one that accepts writes is used
+port: 5432
+database: allvisor
+user: allvisor
+
+# The password, in a file of its own. Or here: password: 'between single quotes'
+password_file: /run/secrets/database_password
+
+# How the server is recognized. Nothing is needed if a public authority signed its certificate. If not, one of these:
+#ca_file: postgres-ca.pem   # your authority, in this same folder. Or "ca: |" with the PEM below
+#fingerprint: "…"           # exactly that certificate, by its SHA-256

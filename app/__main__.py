@@ -2,6 +2,7 @@
 python -m app reset-2fa USER        delete the second factor of someone who got locked out
 python -m app service install       start it by itself with the computer (also: service remove)
 python -m app database              where the data is, and how to move it to PostgreSQL
+python -m app busy                  what is under way: before stopping or updating (exit code 1 if there is something)
 python -m app join FILE             add this computer to an AllVisor that is already on PostgreSQL"""
 import os
 import socket
@@ -42,6 +43,13 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] in ("database", "join"):
         from . import move
         return move.console(sys.argv[1:])
+    if sys.argv[1:] == ["busy"]:
+        from . import closing, db
+        config.prepare()
+        db.init()
+        l = closing.report()
+        print("\n".join(l) or "Nothing is under way.")
+        raise SystemExit(bool(l))
     if len(sys.argv) > 1:
         raise SystemExit(__doc__)
     config.prepare()
@@ -77,13 +85,22 @@ def main():
     else:
         url += "#setup=" + m.initial_code()
         print("\nFirst run. Create your administrator account here:")
-    print(f"\n  {url}\n\nData in {config.DATA_DIR}. To stop the panel, press Ctrl+C.\n", flush=True)
+    print(f"\n  {url}\n\nData in {config.DATA_DIR}. {'' if config.CONTAINER else 'To stop the panel, press Ctrl+C.'}\n", flush=True)
     if config.PROXIES and not config.CERT:
         print(f"The balancer must trust {tls.BALANCER_CA} to talk to this copy.\n", flush=True)
     if sys.stdout.isatty():
         threading.Timer(1.5, webbrowser.open, (url,)).start()
-    uvicorn.run(m.app, host=config.LISTEN, port=config.PORT, log_level="warning", proxy_headers=False, timeout_graceful_shutdown=6,      # open and silent connections, like those of a balancer, would hold it for 30 s
+    options = dict(host=config.LISTEN, port=config.PORT, log_level="warning", proxy_headers=False, timeout_graceful_shutdown=6,      # open and silent connections, like those of a balancer, would hold it for 30 s
                 server_header=False, ws="websockets-sansio", ws_max_size=2**22, ws_per_message_deflate=False, ssl_certfile=str(cert), ssl_keyfile=str(tls_key))
+    if config.CONTAINER:
+        from . import closing
+
+        class Server(uvicorn.Server):
+            def handle_exit(self, sig, frame):
+                closing.ask(lambda: setattr(self, "should_exit", True))
+        Server(uvicorn.Config(m.app, **options)).run()
+    else:
+        uvicorn.run(m.app, **options)
 
 
 main()

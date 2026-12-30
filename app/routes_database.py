@@ -3,7 +3,7 @@ import socket
 
 from fastapi import APIRouter, Body, Depends, Request
 
-from . import config, copies, db, move, postgres
+from . import config, copies, db, dbfile, move, postgres
 from .auth import error, ip, role
 from .db import Failed, Unavailable, audit, database
 
@@ -23,6 +23,11 @@ def _attempt(f):
         raise error(502, str(e))
     except SystemExit as e:
         raise error(409, str(e))
+
+
+def _free():
+    if dbfile.PATH:
+        raise error(409, f"{dbfile.PATH} says which database is used. It is changed there, not from the panel.")
 
 
 def _ha_note():
@@ -45,7 +50,8 @@ def _ha_note():
 
 @router.get("")
 def view(s=Depends(role("admin"))):
-    r = dict(**db.describe(), key=str(config.DATA_DIR / "master-key"), original=str(db.sqlite_file()) if db.shared() and db.sqlite_file().exists() else None, copies=copies.listing(), origin=config.ORIGIN, proxies=[str(x) for x in config.PROXIES], note=_ha_note())
+    r = dict(**db.describe(), key=str(config.DATA_DIR / "master-key"), original=str(db.sqlite_file()) if db.shared() and db.sqlite_file().exists() else None, copies=copies.listing(), origin=config.ORIGIN, proxies=[str(x) for x in config.PROXIES], note=_ha_note(),
+             fixed=str(dbfile.PATH) if dbfile.PATH else None, container=config.CONTAINER)
     if db.shared():
         r["server"] = db.engine().server()
     return r
@@ -58,12 +64,14 @@ def test(d: dict = Body(), s=Depends(role("admin", True))):
 
 @router.post("/postgresql")
 def to_postgresql(req: Request, d: dict = Body(), s=Depends(role("admin", True))):
+    _free()
     n = _attempt(lambda: move.to_postgres(d, s["name"], ip(req)))
     return dict(rows=sum(n.values()), users=n["users"], connections=n["connections"])
 
 
 @router.post("/sqlite")
 def to_sqlite(req: Request, s=Depends(role("admin", True))):
+    _free()
     n = _attempt(lambda: move.to_sqlite(s["name"], ip(req)))
     return dict(rows=sum(n.values()))
 

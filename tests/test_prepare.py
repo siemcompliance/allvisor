@@ -25,6 +25,9 @@ lab_only = pytest.mark.skipif(not os.path.exists("/usr/sbin/sshd") or getattr(os
 ROOT = "Róot'\"$x`&<9 %z"      # with everything that usually breaks quoting, XML and forms
 OTHER = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA of-someone-else"
 
+# from 9.8 on, sshd shuts out for a while an address that fails to sign in, and these tests fail on purpose, all from the same address
+_V = re.search(r"OpenSSH_(\d+)\.(\d+)", subprocess.run(["ssh", "-V"], capture_output=True, text=True).stderr) if shutil.which("ssh") else None
+NO_PENALTY = "PerSourcePenalties no\n" if _V and (int(_V[1]), int(_V[2])) >= (9, 8) else ""
 ESXCLI = r"""#!/bin/bash
 if [ "$1 $2 $3" = "system ssh key" ]; then
   [ -e /simhost/new ] || { echo "Error: Unknown command or namespace system ssh key"; exit 1; }
@@ -59,7 +62,7 @@ class ESXi:
         self.hk = f"{self.d}/hk"
         subprocess.run(["ssh-keygen", "-q", "-t", "ecdsa", "-N", "", "-f", self.hk], check=True)
         open(f"{self.d}/etcssh/sshd_config", "w").write(
-            f"Port {port}\nHostKey {self.hk}\nAuthorizedKeysFile /etc/ssh/keys-%u/authorized_keys\nStrictModes no\nPidFile none\n"
+            NO_PENALTY + f"Port {port}\nHostKey {self.hk}\nAuthorizedKeysFile /etc/ssh/keys-%u/authorized_keys\nStrictModes no\nPidFile none\n"
             f"PermitRootLogin yes\nLogLevel VERBOSE\nSetEnv PATH=/simbin:/usr/bin:/bin\nUsePAM {'yes' if method == 'pam' else 'no'}\n"
             f"PasswordAuthentication {'no' if method == 'pam' else 'yes'}\nKbdInteractiveAuthentication {'yes' if method == 'pam' else 'no'}\n")
         self.p = None

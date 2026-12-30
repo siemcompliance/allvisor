@@ -8,3 +8,4 @@ gateway/.work/
 .ruff_cache/
 .mypy_cache/
 allvisor.env
+deploy/docker/.env

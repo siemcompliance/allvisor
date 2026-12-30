@@ -3,7 +3,6 @@
 vmnic0 is wired to the management network and vmnic1 to another one: if management ends up on vmnic1, the server stops responding,
 just as a real one would. That makes the rollback visible.
 """
-import fcntl
 import json
 import os
 import re
@@ -66,6 +65,7 @@ class State:
         self.f = [f"{DIR}/{host}/network.json", f"{DIR}/disks.json"]
 
     def __enter__(self):
+        import fcntl      # Windows does not have it, and does not have the demonstration either
         self.c = open(f"{DIR}/latch-machine", "w")
         fcntl.flock(self.c, fcntl.LOCK_EX)
         self.r, self.d = [json.load(open(f)) for f in self.f]

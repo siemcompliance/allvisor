@@ -40,7 +40,8 @@ try:
 except ValueError as _e:
     raise SystemExit(f"ALLVISOR_PROXIES must have addresses or networks separated by commas: {_e}")
 APP_NAME = "AllVisor"      # the only place where the name is written for the program and its web page
-VERSION = "1.2.1"
+VERSION = "1.3.0"
+CONTAINER = bool(os.environ.get("ALLVISOR_CONTAINER"))      # set in the Docker image
 
 SESSION_MAX = 8 * 3600       # total length of a session
 SESSION_IDLE = 30 * 60   # without using it
@@ -74,10 +75,17 @@ def prepare():
                          "It contains keys: choose another one with ALLVISOR_DATA.")
     if PROXIES and LOCAL:
         raise SystemExit("With ALLVISOR_PROXIES, ALLVISOR_ORIGIN must be the public address of the balancer: https://name.")
-    if LISTEN not in ("127.0.0.1", "localhost", "::1") and (LOCAL or not (CERT or PROXIES)):
+    # In a container it always listens inside; who can reach it is decided when publishing the port, and only "localhost" is answered
+    if LISTEN not in ("127.0.0.1", "localhost", "::1") and not (CONTAINER and LOCAL) and (LOCAL or not (CERT or PROXIES)):
         raise SystemExit("Opening the panel to the network requires ALLVISOR_ORIGIN and either ALLVISOR_CERT with ALLVISOR_TLS_KEY, or ALLVISOR_PROXIES if there is a balancer in front.")
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    os.chmod(DATA_DIR, 0o700)
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        os.chmod(DATA_DIR, 0o700)
+        (DATA_DIR / "jobs").mkdir(exist_ok=True, mode=0o700)
+    except PermissionError:
+        who = f"user {os.getuid()}" if hasattr(os, "getuid") else "this user"
+        raise SystemExit(f"The data folder {DATA_DIR} does not belong to {who}, who runs {APP_NAME}. Change its owner."
+                         + (f" With Docker, on a folder of your computer: chown -R {os.getuid()}:{os.getgid()} FOLDER" if CONTAINER else ""))
     if not os.environ.get("ALLVISOR_DATA"):
         from . import upgrade
         upgrade.run(Path.home() / ".panel-migracion", DATA_DIR)

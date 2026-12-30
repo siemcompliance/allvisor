@@ -10,14 +10,16 @@ from test_mcp import AI
 
 if not shutil.which("slapd"):
     pytest.skip("no slapd", allow_module_level=True)
-D = "/tmp/panel-ldap"
+# where the AppArmor profile of Ubuntu lets slapd read and keep a database
+D, DB = "/var/tmp/allvisor-ldap", "/var/lib/ldap/allvisor-test"
 B = "dc=sample,dc=these"
 
 
 @pytest.fixture(scope="module")
 def ldap():
-    shutil.rmtree(D, ignore_errors=True)
-    os.makedirs(D + "/db")
+    for d in (D, DB):
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
     r = lambda *c, **k: subprocess.run(c, check=True, capture_output=True, **k)
     r("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{D}/k", "-out", f"{D}/c", "-days", "2",
       "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost")
@@ -34,7 +36,7 @@ database mdb
 suffix "{B}"
 rootdn "cn=admin,{B}"
 rootpw query
-directory {D}/db
+directory {DB}
 """)
     g = lambda i, n, m: f"dn: cn={n},{B}\nobjectClass: groupOfNames\ncn: {n}\nmember: uid={m},{B}\n\n"
     u = lambda n: f"dn: uid={n},{B}\nobjectClass: inetOrgPerson\nuid: {n}\ncn: {n}\nsn: {n}\nuserPassword: password-{n}\n\n"
@@ -45,6 +47,9 @@ directory {D}/db
     time.sleep(1)
     yield open(D + "/c").read()
     p.kill()
+    p.wait()
+    for d in (D, DB):
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def test_ldap(panel, admin, ldap):

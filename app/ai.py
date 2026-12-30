@@ -15,7 +15,7 @@ import anyio
 from anyio.from_thread import run as from_thread
 from fastapi import APIRouter, Body, Depends, Request, Response
 
-from . import config, copies, db, directory, gateway
+from . import closing, config, copies, db, directory, gateway
 from .auth import LEVEL, error, ip, role, text
 from .db import audit, database, save_setting, secret_value, setting
 
@@ -338,7 +338,7 @@ def authority(s=Depends(person("viewer"))):
 @router.get("/alerts")
 def alerts(s=Depends(person("viewer"))):
     with database() as c:
-        return dict(waiting=sum(1 for r in c.execute("SELECT \"user\" FROM ai_requests WHERE state='waiting' AND created>?", (time.time() - WAITS,)) if r["user"] == s["name"] or s["role"] == "admin"))
+        return dict(closing=closing.asked(), waiting=sum(1 for r in c.execute("SELECT \"user\" FROM ai_requests WHERE state='waiting' AND created>?", (time.time() - WAITS,)) if r["user"] == s["name"] or s["role"] == "admin"))
 
 
 @router.post("/policy")

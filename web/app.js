@@ -574,8 +574,8 @@ async function alerts() {
   for (const [k, n] of Object.entries({ connections: failing, inventory: l.length, buckets: s3.length, ai: asks.waiting })) { const x = document.querySelector(`.links a[data-p=${k}] .count`); if (x) { x.textContent = n; x.hidden = !n; } }
   place(document.getElementById('foot'), h('b', {}, app_name), ` ${me.version}`, h('div', {}, `${conn.length - failing} of ${conn.length} servers connected`));
   const t = i => ({ waiting: `${i.server_name} does not respond. You need to decide.`, isolating: `Powering off ${i.server_name}…`, starting: `Starting the VMs of ${i.server_name} on another server…`, duplicated: `A VM is powered on at ${i.server_name} and on another server at the same time.`, partial: `Not all the VMs of ${i.server_name} could be started.`, done: `${i.server_name} is still down. Its VMs are already on another one.` })[i.state];
-  const txt = JSON.stringify([l.map(i => [i.id, i.state]), s3, asks.waiting]); if (z.dataset.t === txt) return; z.dataset.t = txt;
-  place(z, l.map(i => h('.band' + (['waiting', 'duplicated', 'partial'].includes(i.state) ? '.bad' : ''), {}, t(i), ' ', h('a', { href: `#/inventory?o=cluster:${i.cluster_id}&v=hosts&p=ha` }, 'View'), sim(conn.find(c => c.id === i.connection_id)?.demo))),
+  const txt = JSON.stringify([l.map(i => [i.id, i.state]), s3, asks]); if (z.dataset.t === txt) return; z.dataset.t = txt;
+  place(z, asks.closing && h('.band', {}, 'The panel has been asked to stop. It is only waiting for what is under way, and accepts nothing new.'), l.map(i => h('.band' + (['waiting', 'duplicated', 'partial'].includes(i.state) ? '.bad' : ''), {}, t(i), ' ', h('a', { href: `#/inventory?o=cluster:${i.cluster_id}&v=hosts&p=ha` }, 'View'), sim(conn.find(c => c.id === i.connection_id)?.demo))),
     s3.map(i => h('.band.bad', {}, `Bucket ${i.name}: ${i.text} `, h('a', { href: '#/buckets' }, 'View'), sim(i.demo))),
     asks.waiting > 0 && h('.band', {}, asks.waiting === 1 ? 'An AI assistant asks for something. ' : `AI assistants ask for ${asks.waiting} things. `, h('a', { href: '#/ai' }, 'Review')));
 }

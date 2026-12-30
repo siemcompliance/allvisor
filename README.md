@@ -38,6 +38,10 @@ High availability and the gateway alerts only work while the panel runs. To star
 
 Start it once by hand first, to create your account. It uses systemd on Linux, launchd on macOS and the task scheduler on Windows. On macOS and Windows it starts when you sign in.
 
+### With Docker
+
+There is an image for servers with x86-64 or ARM: [siemcompliance/allvisor](https://hub.docker.com/r/siemcompliance/allvisor). It runs without privileges, and the database is decided by a YAML file of yours that AllVisor only reads. How to install it, open it to your network, update it and bring an existing installation: [AllVisor with Docker](docs/docker.md).
+
 ### Update
 
 Close the panel, put the new files in the same folder and start it again. Your data is in another folder and is kept. If it runs as a service: `service remove`, replace the files, `service install`. After updating you cannot go back to the earlier version with the same data, so copy the data folder first. With several copies, close them all before updating: 1.2.0 changes the tables.
@@ -61,11 +65,11 @@ ALLVISOR_HTTP_PORT=80
 
 The data is kept in a file, with nothing else to install. If you prefer, it can be moved to PostgreSQL, and back, from **Database**. With PostgreSQL, several copies of the panel can work at the same time behind Apache, HAProxy, nginx or another balancer: if one fails, people go on in another without signing in again, and only one at a time acts on each server.
 
-How to do it, with sample configurations: [PostgreSQL and several copies](docs/postgresql-and-copies.md).
+How to do it, with sample configurations: [PostgreSQL and several copies](docs/postgresql-and-copies.md). The connection can also be [written in a YAML file](docs/postgresql-and-copies.md#set-the-database-from-a-file).
 
 ### Other settings
 
-`ALLVISOR_DATA` (environment only) chooses another data folder.
+`ALLVISOR_DATA` (environment only) chooses another data folder. `./start.sh busy` says if something is under way, before stopping the panel.
 
 If someone loses the second factor and the recovery codes: `./start.sh reset-2fa USER`.
 
@@ -75,6 +79,7 @@ If someone loses the second factor and the recovery codes: `./start.sh reset-2fa
 |---|---|
 | Accounts, roles, passkeys, code apps, recovery codes, activity log | Tested |
 | Moving the data to PostgreSQL and back | Tested with PostgreSQL 16 |
+| Docker | The image really starts, is recreated in the middle of a migration, loses its data and recovers it, with SQLite and PostgreSQL 17, on x86-64. On ARM only the start has been tested, emulated |
 | Two copies at once behind a balancer | Tested with Apache 2.4, HAProxy and nginx, stopping and freezing copies in the middle of changes, migrations and restarts of VMs. Servers are simulated |
 | LDAP and Active Directory | Tested with OpenLDAP. Active Directory not verified |
 | Reading a Proxmox VE 9 | Used on a real one |

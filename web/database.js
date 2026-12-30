@@ -34,11 +34,11 @@ function move() {
   first();
 }
 
-async function invite() {
+async function invite(container) {
   const r = await api('database/invite', {}), url = URL.createObjectURL(new Blob([r.file], { type: 'application/json' }));
   const d = dialog('Add another copy', h('p', {}, 'Download this file and take it to the other computer. It has the key of the saved passwords and the access to PostgreSQL, encrypted with this phrase, which is not shown again:'),
-    h('pre.order', {}, r.phrase), h('p', {}, 'Send the phrase by another route. In the folder of the panel on the other computer:'), h('pre.order', {}, './start.sh join allvisor-join.json'),
-    h('p.small.muted', {}, 'On Windows, start.cmd instead of ./start.sh. The file works for 24 hours: delete it afterwards.'),
+    h('pre.order', {}, r.phrase), h('p', {}, 'Send the phrase by another route. In the folder of the panel on the other computer:'), h('pre.order', {}, container ? 'docker compose run --rm -v ./allvisor-join.json:/join.json:ro allvisor join /join.json' : './start.sh join allvisor-join.json'),
+    h('p.small.muted', {}, (container ? '' : 'On Windows, start.cmd instead of ./start.sh. ') + 'The file works for 24 hours: delete it afterwards.'),
     h('.row', {}, h('a.button.p', { href: url, download: 'allvisor-join.json' }, 'Download the file'), cancel('Close')));
   d.addEventListener('close', () => URL.revokeObjectURL(url));
 }
@@ -51,13 +51,14 @@ function back(x) {
 export async function databasePage() {
   const x = await api('database'), pg = x.type === 'postgresql', skew = x.copies.filter(c => Math.abs(c.skew) > 5);
   return [header('Database', 'Where the panel keeps its data, and the copies of the panel that share it.'),
-    h('.sheet.stack', {}, h('.row.ends', {}, h('h2', {}, pg ? `PostgreSQL ${x.server}` : 'SQLite: a file on this computer'), pg ? button('Back to a file…', '', async () => back(x), { disabled: x.copies.length > 1 }) : button('Move to PostgreSQL…', 'p', async () => move())),
+    h('.sheet.stack', {}, h('.row.ends', {}, h('h2', {}, pg ? `PostgreSQL ${x.server}` : 'SQLite: a file on this computer'), x.fixed ? h('span.badge', {}, 'Set by a file') : pg ? button('Back to a file…', '', async () => back(x), { disabled: x.copies.length > 1 }) : button('Move to PostgreSQL…', 'p', async () => move())),
       pg ? h('dl.data', {}, h('dt', {}, 'Server'), h('dd.mono', {}, x.host.split(',').map(s => /:\d+$/.test(s) ? s.trim() : `${s.trim()}:${x.port}`).join(', ')), h('dt', {}, 'Database'), h('dd', {}, `${x.database}, user ${x.user}`),
         h('dt', {}, 'Encryption'), h('dd', {}, { fingerprint: 'TLS, with the certificate you accepted', authority: 'TLS, with your authority', system: 'TLS' }[x.verified]))
         : [h('p', {}, 'Nothing to install or maintain. It is enough for one copy of the panel. PostgreSQL is only needed to have several copies working at once, or if you prefer to keep the data on your own database server.'), h('p.mono.small', {}, x.file)],
+      x.fixed && h('.note', {}, 'The database is decided by ', h('span.mono', {}, x.fixed), ', which the panel only reads. To use another one, change that file and open the panel again.'),
       x.note && h('.note.bad', {}, x.note),
       h('.note.cutoff', {}, h('strong', {}, 'Keep a copy of the key in another place. '), 'The saved passwords can only be read with ', h('span.mono', {}, x.key), pg ? '. It is not in PostgreSQL, so a copy of the database alone is not enough. Do not keep them together.' : '. A copy of the data without it is not enough.')),
-    pg && h('.sheet.without', {}, h('.head.row.ends', {}, h('h2', {}, 'Copies of the panel'), button('Add a copy…', '', invite)),
+    pg && h('.sheet.without', {}, h('.head.row.ends', {}, h('h2', {}, 'Copies of the panel'), button('Add a copy…', '', () => invite(x.container))),
       table(['Name', 'Version', 'Status', 'Open since', ''], x.copies.map(c => h('tr', {}, h('td', {}, h('strong', {}, c.name), c.me && h('span.muted', {}, ' (you are here)')), h('td', {}, c.version),
         h('td', {}, c.leaving ? h('span.badge', {}, 'Closed') : c.late ? h('span.badge.bad', {}, `No news since ${ago(c.silent)}`) : h('span.badge.good', {}, 'Working')), h('td.no', {}, when_text(c.started)),
         h('td', {}, c.watches && h('span.badge', { title: 'High availability and gateways are watched by one copy at a time. If it stops, another one takes over.' }, 'Watches the servers')))))),
