@@ -54,7 +54,7 @@ mount --bind {h.d}/vol /vmfs; mount --bind {sim}/disks /vmfs/devices/disks; moun
 exec /usr/sbin/sshd -D -E {h.d}/sshd.log -f /etc/ssh/sshd_config"""])
     time.sleep(1)
     machine.DIR = sim
-    h.sim, h.cuts, finish = sim, 0, threading.Event()
+    h.sim, h.cuts, h.delay, finish = sim, 0, 0, threading.Event()
 
     def cable():        # the lab network obeys the simulated configuration
         cut = False
@@ -64,9 +64,14 @@ exec /usr/sbin/sshd -D -E {h.d}/sshd.log -f /etc/ssh/sshd_config"""])
             except ValueError:
                 goes = not cut
             if goes == cut:
+                time.sleep(0 if goes else h.delay)
                 h.network(goes)
                 cut = not goes
                 h.cuts += cut
+            elif h.cut() is cut:
+                pass
+            else:           # something else on this computer changed the rules: leave them as the configuration says
+                h.network(goes)
             time.sleep(.1)
         if cut:
             h.network(True)
@@ -88,14 +93,23 @@ def cid(admin, lab):
     return i
 
 
-def test_change_and_cutoff(admin, lab, cid):
+@pytest.mark.parametrize("delay", [0, 3])
+def test_change_and_cutoff(admin, lab, cid, delay):
+    """The cut may be felt a few seconds after the change: getting in just once, right away, proves nothing."""
+    lab.cuts, lab.delay = 0, delay
     e = tc.cfg(admin, cid)
     assert e["enters_by"] == lab.ip and tc._of(e["vmk"], "vmk0")["management"]
-    tc.perform(admin, cid, "switch_create", name="vSwitch2", mtu=9000, actives=["vmnic3"], teaming="portid")
-    tc.perform(admin, cid, "switch_edit", name="vSwitch0", mtu=1500, actives=["vmnic0"], standby=["vmnic1"], teaming="portid")
+    if not delay:
+        tc.perform(admin, cid, "switch_create", name="vSwitch2", mtu=9000, actives=["vmnic3"], teaming="portid")
+        tc.perform(admin, cid, "switch_edit", name="vSwitch0", mtu=1500, actives=["vmnic0"], standby=["vmnic1"], teaming="portid")
     assert lab.cuts == 0
     before = tc._of(tc.cfg(admin, cid)["switches"], "vSwitch0")
-    r = tc.perform(admin, cid, "switch_edit", want="undone", name="vSwitch0", actives=["vmnic1"], standby=["vmnic0"], teaming="explicit")
+    try:
+        r = tc.perform(admin, cid, "switch_edit", want="undone", name="vSwitch0", actives=["vmnic1"], standby=["vmnic0"], teaming="explicit")
+    except AssertionError:      # did the server not undo it, or did the network not come back?
+        print(lab.order("for f in /tmp/.panel-change-*/*; do echo \"== $f\"; cat $f; done; ps -ef; cat /simhost/esxi-demo-1/network.json"))
+        print(subprocess.run(["iptables", "-S"], capture_output=True, text=True).stdout, open(f"{lab.d}/sshd.log").read()[-3000:])
+        raise
     assert lab.cuts == 1 and "undid it on its own" in r["output"]
     assert tc._of(tc.cfg(admin, cid)["switches"], "vSwitch0") == before
     assert r["id"] not in lab.order("ls -a /tmp")

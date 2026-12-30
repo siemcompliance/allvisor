@@ -3,6 +3,7 @@
 The rule checked in every case: no VM ends up running on two servers.
 """
 import json
+import subprocess
 import time
 
 import pytest
@@ -167,7 +168,7 @@ def test_confirm_and_maintenance(panel, admin, k):
     assert "high availability enabled" in admin(f"connections/{c}/locate", {}, wait=409)["error"]
     admin(f"incidents/{i['id']}/bring_up", dict(name="esxi-demo-1"))
     j = until(panel, inc(admin, k, "done", "partial"))
-    assert {p["a"] for p in j["plan"] if p["a"]} == {"esxi-demo-2"}, j      # never on the one in maintenance
+    assert {p["a"] for p in j["plan"] if p["a"]} == {"esxi-demo-2"}, json.dumps(j)      # never on the one in maintenance
 
 
 def test_comes_back_and_runs_on_both(panel, admin, k):
@@ -208,3 +209,14 @@ def test_panel_closes_halfway(panel, admin, k):
     admin(f"incidents/{i['id']}/bring_up", dict(name="esxi-demo-1"))
     until(panel, inc(admin, k, "done", "partial"))
     assert "demo-web-01" in all_on(panel)
+
+
+def test_a_server_that_falls_while_answering_says_nothing(panel, admin, k):
+    """Otherwise it could say that it has no VMs on, just when they have been powered off by its own fall: there would be nothing to start elsewhere."""
+    h = "esxi-demo-1"
+    p = subprocess.Popen([f"{panel.data}/demo/bin/ssh", h, "echo ready; sleep 2; esxcli --formatter=csv vm process list"], stdout=subprocess.PIPE, text=True)
+    assert p.stdout.readline() == "ready\n"
+    failure(admin, h, "fall")
+    p.communicate(timeout=20)
+    assert p.returncode == 255
+    failure(admin, h, "")

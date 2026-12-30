@@ -650,6 +650,7 @@ def plan_op(conn, op, d):
 
 # ---------- running ----------
 WAIT = 60
+SETTLE = 6       # seconds between applying a change to the management network and trusting that contact is kept
 
 
 def script(cid, steps, risk):

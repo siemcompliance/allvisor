@@ -37,17 +37,23 @@ if tool == "ssh":
             time.sleep((int(r[1]) if r else 4096) / 1024 / GBS_NETWORK)
         elif path.endswith("-flat.vmdk"):
             time.sleep(4)
+
+    def finish(rc, out=None):       # a server that went down meanwhile does not get to answer, and even less to say that it has no VMs on
+        f = f"{DIR}/{host}/failure"
+        if os.path.exists(f) and open(f).read() == "fall":
+            sys.exit(255)
+        if out is not None:
+            sys.stdout.write(out)
+        sys.exit(rc)
     env = {"PATH": f"{DIR}/bin:/usr/bin:/bin", "SIM_HOST": host, "LC_ALL": "C", "SSH_CONNECTION": f"10.0.10.200 50000 10.0.10.1{host[-1]} 22"}
     if cmd == "sh -s":      # the script arrives on standard input
         g = sys.stdin.read().replace(VOL, f"{DIR}/{host}/volumes").replace("/vmfs/devices/disks", f"{DIR}/disks")
         p = subprocess.run(["/bin/sh", "-s"], input=g, text=True, env=env, stdout=subprocess.PIPE, errors="replace")
-        sys.stdout.write(p.stdout.replace(f"{DIR}/{host}/volumes", VOL))
-        sys.exit(p.returncode)
+        finish(p.returncode, p.stdout.replace(f"{DIR}/{host}/volumes", VOL))
     if re.match(r"cat [^|;&]+\.vmx'?$", cmd):
         p = subprocess.run(["/bin/sh", "-c", cmd.replace(VOL, f"{DIR}/{host}/volumes")], env=env, stdout=subprocess.PIPE, text=True, errors="replace")
-        sys.stdout.write(p.stdout.replace(f"{DIR}/{host}/volumes", VOL))
-        sys.exit(p.returncode)
-    sys.exit(subprocess.run(["/bin/sh", "-c", cmd.replace(VOL, f"{DIR}/{host}/volumes")], env=env).returncode)
+        finish(p.returncode, p.stdout.replace(f"{DIR}/{host}/volumes", VOL))
+    finish(subprocess.run(["/bin/sh", "-c", cmd.replace(VOL, f"{DIR}/{host}/volumes")], env=env).returncode)
 
 if tool == "stat":        # stat -c FORMAT file
     print(A[1].replace("%s", str(os.stat(A[2]).st_size)).replace("%n", A[2]))
