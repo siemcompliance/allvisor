@@ -141,8 +141,8 @@ AllVisor is young. This is how far each part has been tested:
 |:---|:---|
 | **Used on real servers** | Reading a Proxmox VE 9. Preparing access to an ESXi host and reading it |
 | **Tested** | Accounts, passkeys and roles, PostgreSQL, OpenLDAP and the Docker image on x86-64. On Windows, starting the panel and signing in |
-| **Tested on the real thing, in a lab** | KVM: reading, power and snapshots with a real libvirt and QEMU |
-| **Simulated servers only** | On ESXi and Proxmox, every change to VMs, networks and storage. Everything on vCenter, Hyper-V, XCP-ng, XenServer, Nutanix, oVirt and KubeVirt. Migration, high availability, S3 buckets and what AI assistants ask for |
+| **Tested on the real thing, in a lab** | KVM and KubeVirt: reading, power and snapshots with real ones |
+| **Simulated servers only** | On ESXi and Proxmox, every change to VMs, networks and storage. Everything on vCenter, Hyper-V, XCP-ng, XenServer, Nutanix and oVirt. Migration, high availability, S3 buckets and what AI assistants ask for |
 | **Not yet verified** | Active Directory, starting with the computer as a service, and managing servers from Windows |
 
 Nobody outside the project has audited it. The full list is in [What has been tested](docs/testing.md).

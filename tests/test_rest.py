@@ -73,7 +73,7 @@ def test_power(admin, x):
     for op, state in ops if x.type != "nutanix" else ops[:1] + ops[3:]:
         pl.done(admin, x.cid, op, path=p)
         assert x.state(x.web) == state
-    assert [y.rpartition("/")[2] for y in x.orders()] == dict(nutanix=["power-on", "reboot", "reset", "shutdown", "power-on", "power-off"], ovirt=["start", "suspend", "start", "reboot", "reset", "shutdown", "start", "stop"], kubevirt=["start", "pause", "unpause", "restart", "restart", "stop", "start", "stop"])[x.type]
+    assert [y.rpartition("/")[2] for y in x.orders()] == dict(nutanix=["power-on", "reboot", "reset", "shutdown", "power-on", "power-off"], ovirt=["start", "suspend", "start", "reboot", "reset", "shutdown", "start", "stop"], kubevirt=["start", "pause", "unpause", "restart", "reset", "stop", "start", "stop"])[x.type]
     assert "already powered off" in pl.refused(admin, x.cid, "vm_power_off", path=p)
     assert "no longer on the server" in pl.refused(admin, x.cid, "vm_power_on", path="prod/none" if x.type == "kubevirt" else lab.U())
     assert "no longer on the server" in pl.refused(admin, x.cid, "vm_power_on", path="../../hosts")
@@ -179,7 +179,11 @@ def test_kubevirt_details(admin, x):
     e = pl.look(admin, x.cid, p)
     assert (e["cpus"], e["ram_mb"]) == (8, 16384)
     del x.w.vms[p]["spec"]["instancetype"]
-    x.w.vms[p]["status"]["volumeSnapshotStatuses"] = [dict(name="root", enabled=False), dict(name="ci", enabled=False)]
+    x.w.old = True       # without a reset of its own
+    x.orders()
+    pl.done(admin, x.cid, "vm_reset", path=path(admin, x, "db"))
+    assert x.orders()[0].endswith("/restart")
+    x.w.vms[p]["status"]["volumeSnapshotStatuses"] = [dict(name="root", enabled=False), dict(name="ci", enabled=False)]       # the real one says it of every volume that is not a claim
     assert "cannot take snapshots: root" in pl.refused(admin, x.cid, "snap_create", path=p, name="n")
     del x.w.vms[p]["status"]["volumeSnapshotStatuses"]
     assert "lowercase" in pl.refused(admin, x.cid, "snap_create", path=p, name="No valid")

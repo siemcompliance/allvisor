@@ -16,7 +16,8 @@ Almost everything that changes a server has been tested only against simulated s
 | Hyper-V: reading, power and snapshots | Simulated. The sign-in is real NTLM and the scripts run in PowerShell 7, but against a stand-in for Microsoft's module. **Not yet verified:** a real Windows Server, Windows PowerShell 5.1, domain accounts, and the state a VM is left in after reverting |
 | XCP-ng and XenServer: reading, power and snapshots | Simulated API, with the rules of its published source code. **Not yet verified** on a real server or pool |
 | vCenter: reading, power and snapshots | Against vcsim, the simulator of VMware's govmomi project. **Not yet verified** on a real vCenter |
-| Nutanix, oVirt and KubeVirt: reading, power and snapshots | Simulated APIs, written from their published definitions. **Not yet verified** on real ones |
+| KubeVirt: reading, power and snapshots | Tested with a real KubeVirt 1.6 on Kubernetes 1.32 (k3s), with one node, emulated VMs and the CSI hostpath driver. The account was made with the command of the form. **Not yet verified:** OpenShift, Harvester, several nodes |
+| Nutanix and oVirt: reading, power and snapshots | Simulated APIs, written from their published definitions. **Not yet verified** on real ones |
 | Linux ready to use | All the systems of the list really start in QEMU, with their user, fixed IP and disks. Hosts are simulated |
 | AI assistants | Tested, also with Claude Code and with two copies behind a balancer. Servers are simulated |
 | Moving a running VM between two ESXi hosts | Simulated servers only |

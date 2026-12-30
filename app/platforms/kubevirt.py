@@ -20,6 +20,7 @@ SNAPSHOT_NAME, SNAPSHOT_HELP = r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?", "The name 
 USER, USER_HELP = r"\*|[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?", "Enter the name of one namespace, or * for all of them."
 SECRET, LONGEST = "token", 8192
 STATE = {"Running": "powered_on", "Migrating": "powered_on", "Stopped": "powered_off", "Paused": "suspended"}
+PATIENCE = 20       # seconds with a problem before saying that it cannot start
 STUCK = ("ErrorUnschedulable", "CrashLoopBackOff", "ErrImagePull", "ImagePullBackOff", "ErrorPvcNotFound", "ErrorDataVolumeNotFound", "DataVolumeError")
 KV, SUB = "/apis/kubevirt.io/v1", "/apis/subresources.kubevirt.io/v1"
 MANIFEST = """kubectl apply -f - <<'EOF'
@@ -44,7 +45,7 @@ rules:
 - {apiGroups: [storage.k8s.io], resources: [storageclasses], verbs: [get, list]}
 - {apiGroups: [k8s.cni.cncf.io], resources: [network-attachment-definitions], verbs: [get, list]}
 - {apiGroups: [kubevirt.io], resources: [virtualmachines, virtualmachineinstances], verbs: [get, list]}
-- {apiGroups: [subresources.kubevirt.io], resources: [virtualmachines/start, virtualmachines/stop, virtualmachines/restart, virtualmachineinstances/pause, virtualmachineinstances/unpause], verbs: [update]}
+- {apiGroups: [subresources.kubevirt.io], resources: [virtualmachines/start, virtualmachines/stop, virtualmachines/restart, virtualmachineinstances/pause, virtualmachineinstances/unpause, virtualmachineinstances/reset], verbs: [update]}
 - {apiGroups: [subresources.kubevirt.io], resources: [virtualmachines/expand-spec], verbs: [get]}
 - {apiGroups: [snapshot.kubevirt.io], resources: [virtualmachinesnapshots, virtualmachinerestores], verbs: [get, list, create, delete]}
 ---
@@ -54,6 +55,7 @@ metadata: {name: allvisor}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: allvisor}
 subjects: [{kind: ServiceAccount, name: allvisor, namespace: allvisor}]
 EOF
+sleep 3
 kubectl -n allvisor get secret allvisor -o go-template='{{.data.token | base64decode}}'"""
 
 
@@ -97,7 +99,7 @@ class _Session:
             raise
 
     def order(self, method, path, data=None):
-        return self.line.json(method, path, data, self.head, order=True, reason=_reason)[0]
+        return self.line.json(method, path, data, {**self.head, "Accept": "application/json, */*"}, order=True, reason=_reason)[0]       # its orders to VMs do not answer in JSON
 
 
 @contextmanager
@@ -167,6 +169,20 @@ def _state(v):
     return STATE.get((v.get("status") or {}).get("printableStatus"), "unknown")
 
 
+def _why(v, i):
+    """What it says when it cannot run. The useful one is in what runs of it: that no node has enough memory, for example."""
+    for x in (i, v):
+        l = [c for c in ((x or {}).get("status") or {}).get("conditions") or [] if c.get("status") == "False" and c.get("message")]
+        if l:
+            return next((c["message"] for c in l if c.get("type") == "PodScheduled"), l[0]["message"])
+    return ""
+
+
+def _alive(i):
+    """What has ended stays for a while, until the cluster cleans it up."""
+    return None if ((i or {}).get("status") or {}).get("phase") in ("Succeeded", "Failed") else i
+
+
 def _key(x):
     return f"{x['metadata']['namespace']}/{x['metadata']['name']}"
 
@@ -180,7 +196,7 @@ def inventory(conn, secret):
                 raise
             raise ConnectionFailure(f"The cluster at {conn['address']} does not have KubeVirt, or the account cannot see it. ({e})")
         groups = {g["name"] for g in s.get("/apis").get("groups") or []}
-        vms, run = s.list(KV, "virtualmachines"), {_key(i): i for i in s.list(KV, "virtualmachineinstances")}
+        vms, run = s.list(KV, "virtualmachines"), {_key(i): i for i in s.list(KV, "virtualmachineinstances") if _alive(i)}
         nodes, classes = s.optional("/api/v1", "nodes", False), s.optional("/apis/storage.k8s.io/v1", "storageclasses", False)
         claims = {_key(c): c for c in s.optional("/api/v1", "persistentvolumeclaims")}
         nads = s.optional("/apis/k8s.cni.cncf.io/v1", "network-attachment-definitions")
@@ -222,7 +238,7 @@ def _find(s, path):
     v = _get(s, f"{KV}/namespaces/{ns}/virtualmachines/{n}") if re.fullmatch(r"[a-z0-9-]{1,63}/[a-z0-9.-]{1,253}", path) else None
     if not v:
         raise NotPossible("That VM is no longer on the server. Press \"Refresh\".")
-    return v, _get(s, f"{KV}/namespaces/{ns}/virtualmachineinstances/{n}"), ns, n
+    return v, _alive(_get(s, f"{KV}/namespaces/{ns}/virtualmachineinstances/{n}")), ns, n
 
 
 def _snapshot_api(s):
@@ -266,13 +282,12 @@ def read(conn, secret, path):
     cpus, cores, ram = _size(spec.get("domain") or {})
     info = ((i or {}).get("status") or {})
     status, boot = st.get("printableStatus", ""), (((spec.get("domain") or {}).get("firmware") or {}).get("bootloader") or {})
-    why = next((c.get("message") for c in st.get("conditions") or [] if c.get("status") == "False" and c.get("message")), "")
     busy = "a snapshot of it is being taken" if st.get("snapshotInProgress") else "it is going back to a snapshot" if st.get("restoreInProgress") else ""
     return dict(id=v["metadata"]["uid"], uid=v["metadata"]["uid"], path=path, node=info.get("nodeName"), name=n, state=_state(v), cpus=cpus, cores_per_socket=cores, ram_mb=ram, so=(info.get("guestOSInfo") or {}).get("prettyName", ""), firmware="efi" if "efi" in boot else "bios",
                 tools=any(c["type"] == "AgentConnected" and c["status"] == "True" for c in info.get("conditions") or []), ip=sorted({a for x in info.get("interfaces") or [] for a in x.get("ipAddresses") or [x.get("ipAddress")] if a and not a.startswith("fe80")}), disks=disks, nics=nics, cd=cd,
                 snapshots=[dict(id=x["metadata"]["name"], name=x["metadata"]["name"], description="" if (x.get("status") or {}).get("readyToUse") else ((x.get("status") or {}).get("error") or {}).get("message") or "It is not ready.", when_text=_seconds((x.get("status") or {}).get("creationTime") or x["metadata"].get("creationTimestamp")), memory=False, level=0, parent=None, current=False,
                                 _ready=bool((x.get("status") or {}).get("readyToUse"))) for x in sorted(snaps, key=lambda x: x["metadata"].get("creationTimestamp", ""))],
-                locked=busy or (f"{status}. {why}".strip() if status in STUCK else ""), _busy=busy, _raw=status, _grace=spec.get("terminationGracePeriodSeconds", 30), _snapshots=bool(api), _cannot=[x["name"] for x in st.get("volumeSnapshotStatuses") or [] if not x.get("enabled") and x["name"] in [d["name"] for d, _ in _data(spec)]], _strategy=st.get("runStrategy") or v["spec"].get("runStrategy") or "")
+                locked=busy or (f"{status}. {_why(v, i)}".strip() if status in STUCK else ""), _busy=busy, _raw=status, _grace=spec.get("terminationGracePeriodSeconds", 30), _snapshots=bool(api), _cannot=[x["name"] for x in st.get("volumeSnapshotStatuses") or [] if not x.get("enabled") and x["name"] in [d["name"] for d, y in _data(spec) if _claim(y)]], _strategy=st.get("runStrategy") or v["spec"].get("runStrategy") or "")
 
 
 def order(e, op, d):
@@ -293,7 +308,7 @@ def order(e, op, d):
     paused = e["state"] == "suspended"
     do, text, show = {
         "vm_power_on": ("unpause", "Resume it", f"virtctl unpause vm {n} -n {ns}") if paused else ("start", "Start it", f"virtctl start {n} -n {ns}"), "vm_shutdown": ("stop", "Ask the system to shut down", f"virtctl stop {n} -n {ns}"), "vm_reboot": ("restart", "Ask the system to shut down, and start it again", f"virtctl restart {n} -n {ns}"),
-        "vm_suspend": ("pause", "Pause it", f"virtctl pause vm {n} -n {ns}"), "vm_power_off": ("kill", "Cut its power", f"virtctl stop {n} -n {ns} --force --grace-period=0"), "vm_reset": ("reset", "Cut its power and start it again", f"virtctl restart {n} -n {ns} --force --grace-period=0"),
+        "vm_suspend": ("pause", "Pause it", f"virtctl pause vm {n} -n {ns}"), "vm_power_off": ("kill", "Cut its power", f"virtctl stop {n} -n {ns} --force --grace-period=0"), "vm_reset": ("reset", "Reset it", f"PUT {SUB}/namespaces/{ns}/virtualmachineinstances/{n}/reset"),
         "snap_create": ("snap_create", f"Create {d.get('name')}", f"kubectl create VirtualMachineSnapshot {d.get('name')} -n {ns}"), "snap_revert": ("snap_revert", "Go back to that moment", f"kubectl create VirtualMachineRestore for {s.get('name')} -n {ns}"), "snap_delete": ("snap_delete", "Delete it", f"kubectl delete vmsnapshot {s.get('name')} -n {ns}")}[op]
     return text, dict(do=do, vm=e["path"], uid=e["uid"], grace=e["_grace"], **({"name": d["name"]} if op == "snap_create" else {}), **({"snapshot": s["id"]} if s else {})), show
 
@@ -301,12 +316,14 @@ def order(e, op, d):
 def remarks(e, op, d):
     if op in ("vm_shutdown", "vm_reboot"):
         yield f"KubeVirt gives the system {e['_grace']} seconds to shut down. After that it cuts its power."
+    if op == "vm_power_off":
+        yield f"Some versions of KubeVirt still wait the {e['_grace']} seconds that they give the system to shut down."
     if op == "vm_suspend":
         yield "It stops serving until you resume it. Its memory stays in the node, not on disk: if the node restarts, it is lost."
     if op == "snap_create" and e["state"] != "powered_off":
         yield "It is taken with the VM running and without its memory." + ("" if e["tools"] else " There is no guest agent inside, so going back to it is like after a power cut.")
     if op == "snap_revert":
-        yield "It does not start by itself."
+        yield "It does not start by itself. KubeVirt puts its disks back in new volumes, and may leave the old ones in the namespace: delete them there when you no longer need them."
 
 
 def perform(conn, secret, o, limit):
@@ -318,12 +335,17 @@ def perform(conn, secret, o, limit):
         now = lambda: ((_find(s, o["vm"])[0].get("status") or {}).get("printableStatus"))
 
         def running(other=None):
-            """Up, and it is not the one that there was."""
+            """Up, and it is not the one that there was. What does not fit now may fit a moment later."""
+            since = []
             def look():
                 v, i, *_ = _find(s, o["vm"])
                 p = (v.get("status") or {}).get("printableStatus")
                 if p in STUCK:
-                    return next((c["message"] for c in (v.get("status") or {}).get("conditions") or [] if c.get("status") == "False" and c.get("message")), p)
+                    since.append(time.time())
+                    if time.time() - since[0] > PATIENCE:
+                        return _why(v, i) or p
+                else:
+                    since.clear()
                 return "" if p == "Running" and i and i["metadata"]["uid"] != other else None
             r = follow(look, min(limit, 600), "It was asked to start, but it is not running yet. The cluster goes on trying.")
             if r:
@@ -335,7 +357,9 @@ def perform(conn, secret, o, limit):
         elif do in ("stop", "kill"):
             s.order("PUT", vm + "/stop", {} if do == "stop" else dict(gracePeriod=0))
             follow(lambda: True if now() == "Stopped" else None, limit if do == "kill" else max(limit, o["grace"] + 120), late)
-        elif do in ("restart", "reset"):
+        elif do == "reset" and any(x["name"] == "virtualmachineinstances/reset" for x in s.get(SUB).get("resources") or []):
+            s.order("PUT", vmi + "/reset")
+        elif do in ("restart", "reset"):       # the oldest versions do not have a reset
             s.order("PUT", vm + "/restart", {} if do == "restart" else dict(gracePeriodSeconds=0))
             running(i and i["metadata"]["uid"])
         elif do in ("pause", "unpause"):

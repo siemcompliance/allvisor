@@ -261,7 +261,7 @@ class Engine(World):
 
 # ---------- a Kubernetes cluster with KubeVirt ----------
 class Cluster(World):
-    snap = "snapshot.kubevirt.io/v1beta1"
+    old, snap = False, "snapshot.kubevirt.io/v1beta1"
 
     def __init__(self, token):
         super().__init__("Bearer " + token)
@@ -288,7 +288,10 @@ class Cluster(World):
         self.run[k] = dict(metadata=dict(name=v["metadata"]["name"], namespace=v["metadata"]["namespace"], uid=U()), spec=v["spec"]["template"]["spec"], status=dict(nodeName="node1", interfaces=[dict(name="default", ipAddress="10.244.0.5", ipAddresses=["10.244.0.5", "fe80::1"])], guestOSInfo=dict(prettyName="Debian GNU/Linux 13"), conditions=[dict(type="AgentConnected", status="True")]))
 
     def down(self, k):
-        self.run.pop(k, None)
+        if k in self.run:       # it stays for a while once it has ended
+            i = self.run[k]
+            i["status"]["phase"] = "Succeeded"
+            self.soon(1, lambda: self.run.pop(k) if self.run.get(k) is i else None)
         self.vms[k]["status"]["printableStatus"] = "Stopped"
 
     def items(self, l, q):
@@ -302,6 +305,8 @@ class Cluster(World):
                 self.no(403, f"cannot {m} {p}")
         if p == "/apis":
             return dict(groups=[dict(name="kubevirt.io"), dict(name="config.openshift.io")])
+        if p == "/apis/subresources.kubevirt.io/v1":
+            return dict(resources=[dict(name="virtualmachines/restart")] + ([] if self.old else [dict(name="virtualmachineinstances/reset")]))
         if p == "/apis/subresources.kubevirt.io/v1/version":
             return dict(gitVersion="v1.8.1")
         if p == "/apis/snapshot.kubevirt.io":
@@ -332,13 +337,15 @@ class Cluster(World):
             self.soon(.4, lambda: l.pop(k))
             return dict(status="Success")
         assert m == "PUT" and "subresources" in api
+        if "*/*" not in req.headers["Accept"]:       # like the real one
+            raise No(406, "406: Not Acceptable")
         self.act(k, sub, d)
         return 202, ""
 
     def act(self, k, sub, d):
         s, was = self.vms[k]["status"], self.vms[k]["status"]["printableStatus"]
         if sub == "start":
-            if k in self.run:
+            if k in self.run and self.run[k]["status"].get("phase") != "Succeeded":
                 self.no(409, "VM is already running")
             if e := self.fails.pop("start", None):
                 return s.update(printableStatus="ErrorUnschedulable", conditions=[dict(type="PodScheduled", status="False", message=e)])
@@ -352,6 +359,8 @@ class Cluster(World):
                 self.down(k)
                 self.soon(.3, lambda: self.up(k))
             self.soon(.3, again)
+        elif sub == "reset":
+            assert was == "Running"
         elif sub in ("pause", "unpause"):
             if was != ("Running" if sub == "pause" else "Paused"):
                 self.no(409, "VMI is not in that state")
@@ -366,6 +375,6 @@ class Cluster(World):
             assert d["spec"]["source"]["apiGroup"] == "kubevirt.io"
             self.soon(.5, lambda: v["status"].update(dict(phase="Failed", error=dict(message=e)) if e else dict(phase="Succeeded", readyToUse=True, creationTime=v["metadata"]["creationTimestamp"])))
         else:
-            assert f"{ns}/{d['spec']['target']['name']}" not in self.run and f"{ns}/{d['spec']['virtualMachineSnapshotName']}" in self.snaps
+            assert self.vms[f"{ns}/{d['spec']['target']['name']}"]["status"]["printableStatus"] == "Stopped" and f"{ns}/{d['spec']['virtualMachineSnapshotName']}" in self.snaps
             self.soon(.5, lambda: v["status"].update(dict(conditions=[dict(type="Failure", status="True", message=e)]) if e else dict(complete=True)))
         return v
