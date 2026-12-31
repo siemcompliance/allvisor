@@ -42,7 +42,9 @@ WORDS = {
     "VM_REQUIRES_SR": "It uses a storage that is not seen from there.",
     "VM_REQUIRES_NETWORK": "It uses a network that is not there.",
     "VM_INCOMPATIBLE_WITH_THIS_HOST": "The processor of that machine lacks something that the VM is using.",
-    "HOST_DISABLED": "That machine does not take VMs now: it is in maintenance.",
+    "VM_HVM_REQUIRED": "The hardware virtualization of its processor is off. Turn it on in its BIOS.",
+    "HOST_DISABLED": "That machine does not take VMs now: it is in maintenance, or still starting.",
+    "SR_HAS_NO_PBDS": "No machine has that storage connected right now.",
     "HOST_OFFLINE": "That machine is off or does not respond.",
     "HA_OPERATION_WOULD_BREAK_FAILOVER_PLAN": "The pool does not have enough free memory to guarantee it if a machine fails.",
     "HA_CONSTRAINT_VIOLATION_SR_NOT_SHARED": "Its disks are in a storage of only one machine, so no other one could start it.",
@@ -230,6 +232,12 @@ def _find(s, path):
     return ref, v
 
 
+def _drive(b):
+    """Its name inside the VM. The server only fills it in once the VM has been started: it comes from the position."""
+    n = b["userdevice"]
+    return b["device"] or (f"xvd{chr(97 + int(n))}" if n.isdecimal() and int(n) < 26 else n)
+
+
 def read(conn, secret, path):
     with session(conn, secret) as s:
         ref, v = _find(s, path)
@@ -241,7 +249,7 @@ def read(conn, secret, path):
                 cd = cd or dict(key=b["userdevice"], iso=d["name_label"] if d else "")
             elif d:
                 r = _get(s, "SR", d["SR"])
-                disks.append(dict(key=b["device"] or b["userdevice"], file=f"{d['name_label'] or d['uuid']} ({r['name_label'] if r else '?'})", path=d["uuid"], _vbd=b["uuid"], bytes=int(d["virtual_size"]), rdm=bool(r) and r["type"] == "udev", cd=False, set=True))
+                disks.append(dict(key=_drive(b), file=f"{d['name_label'] or d['uuid']} ({r['name_label'] if r else '?'})", path=d["uuid"], _vbd=b["uuid"], bytes=int(d["virtual_size"]), rdm=bool(r) and r["type"] == "udev", cd=False, set=True))
         for n in sorted(filter(None, (_get(s, "VIF", n) for n in v["VIFs"])), key=lambda n: int(n["device"])):
             r = _get(s, "network", n["network"])
             nics.append(dict(key=f"eth{n['device']}", _uuid=n["uuid"], network=r["name_label"] if r else "", vlan=0, model="paravirtual", mac=n["MAC"]))
@@ -672,6 +680,19 @@ def remarks(e, op, d):
         yield "It is protected by the high availability of its pool. If that starts it again, change its protection there."
 
 
+def _why_not(s, ref):
+    """What each machine says when none can start a VM: the pool only answers that there is none."""
+    l = []
+    for h, x in _all(s, "host").items():
+        try:
+            s.call("VM.assert_can_boot_here", ref, h)
+        except _Failure as e:
+            l.append(f"{x['name_label']}: {e}")
+        except ConnectionFailure:
+            break
+    return " ".join(l[:4])
+
+
 def perform(conn, secret, o, limit):
     with session(conn, secret) as s:
         if o["do"] == "create":
@@ -680,7 +701,11 @@ def perform(conn, secret, o, limit):
             return _change(s, o, limit)
         ref, v = _find(s, o["uid"])
         if not o.get("snapshot"):
-            s.do(limit, "VM." + o["do"], ref, *{"start": (False, False), "resume": (False, False), "snapshot": (o.get("name"),), "checkpoint": (o.get("name"),)}.get(o["do"], ()))
+            try:
+                s.do(limit, "VM." + o["do"], ref, *{"start": (False, False), "resume": (False, False), "snapshot": (o.get("name"),), "checkpoint": (o.get("name"),)}.get(o["do"], ()))
+            except _Failure as x:
+                why = _why_not(s, ref) if x.code == "NO_HOSTS_AVAILABLE" else ""
+                raise ConnectionFailure(f"No machine of the pool can run it now. {why}") if why else x
             if o.get("description"):
                 try:       # the server answers with the task, not with the snapshot: it is the one with that name
                     for k in s.call("VM.get_record", ref)["snapshots"]:

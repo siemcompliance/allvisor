@@ -210,7 +210,7 @@ class Pool:
         if m in ("VBD.create", "VIF.create"):
             x = a[0]
             assert set(x) >= ({"VM", "VDI", "userdevice", "bootable", "mode", "type", "empty", "other_config"} if p[0] == "VBD" else {"VM", "network", "device", "MAC", "MTU", "other_config"}) and x["VM"] in self.db["VM"]
-            n = self.new(p[0], **{**x, "MAC": f"aa:{len(self.db['VIF'])}"} if p[0] == "VIF" else {**x, "device": "" if x["type"] == "CD" else f"xvd{'abcdefgh'[int(x['userdevice'])]}"})
+            n = self.new(p[0], **{**x, "MAC": f"aa:{len(self.db['VIF'])}"} if p[0] == "VIF" else {**x, "device": ""})
             self.db["VM"][x["VM"]][p[0] + "s"].append(n)
             if p[0] == "VBD" and x["VDI"] in self.db["VDI"]:
                 self.db["VDI"][x["VDI"]]["VBDs"].append(n)

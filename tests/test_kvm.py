@@ -276,14 +276,6 @@ def test_create_and_change(admin, lab, cid):
             v("net-undefine", x, ok=False)
 
 
-def test_goes_away(admin, lab, cid):
-    open(lab["key"], "w").close()
-    admin(f"connections/{cid}/refresh_now", {})
-    assert "SSH" in pl.server(admin, cid)["error"]
-    admin(f"connections/{cid}/remove", {})
-    assert not [x for x in admin("connections") if x["id"] == cid]
-
-
 @pytest.fixture(scope="module")
 def second(admin, lab, cid):
     """Another server, with its own libvirt, on this same computer."""
@@ -371,3 +363,11 @@ def test_move_to_another_server(admin, lab, cid, second):
     finally:
         for c in (("destroy", n), ("undefine", n), ("net-destroy", n), ("net-undefine", n)):
             v(*c, ok=False)
+
+
+def test_goes_away(admin, lab, cid):       # the last one: the panel loses its key
+    open(lab["key"], "w").close()
+    admin(f"connections/{cid}/refresh_now", {})
+    assert "SSH" in pl.server(admin, cid)["error"]
+    admin(f"connections/{cid}/remove", {})
+    assert not [x for x in admin("connections") if x["id"] == cid]

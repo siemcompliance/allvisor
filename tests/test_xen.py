@@ -191,6 +191,9 @@ def test_what_goes_wrong(admin, xen, cid):
     xen.p.fails["start"] = ["NO_HOSTS_AVAILABLE"]
     r = pl.change(admin, cid, "vm_power_on", path=p)
     assert r["state"] == "failed" and "No machine of the pool" in r["output"]
+    xen.p.fails["VM.assert_can_boot_here"] = ["VM_HVM_REQUIRED", "OpaqueRef:1"]
+    r = pl.change(admin, cid, "vm_power_on", path=p)
+    assert r["state"] == "failed" and "xcp1: The hardware virtualization of its processor is off" in r["output"], r
     xen.p.fails["start"] = ["SOMETHING_NEW", "OpaqueRef:1", "detail"]
     assert pl.change(admin, cid, "vm_power_on", path=p)["output"] == "Something new. detail"
     xen.p.fails.clear()
