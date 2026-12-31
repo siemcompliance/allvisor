@@ -8,7 +8,7 @@
 Virtual machines, networks, storage, migration and high availability, on your own server.
 
 <a href="#license"><img src="docs/images/badge-license.svg" height="28" alt="License: free, source visible"></a>
-<a href="#supported-platforms"><img src="docs/images/badge-platforms.svg" height="28" alt="Works with ESXi and Proxmox VE"></a>
+<a href="#supported-platforms"><img src="docs/images/badge-platforms.svg" height="28" alt="Works with ESXi, Proxmox VE, Hyper-V, KVM and more"></a>
 <a href="#quick-start"><img src="docs/images/badge-runs-on.svg" height="28" alt="Runs on Linux, macOS and Docker"></a>
 <a href="SECURITY.md"><img src="docs/images/badge-telemetry.svg" height="28" alt="Telemetry: none"></a>
 
