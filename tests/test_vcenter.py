@@ -74,6 +74,24 @@ def test_snapshots(admin, cid):
     assert "no longer exists" in pl.refused(admin, cid, "snap_delete", path=p, snapshot=b["id"])
 
 
+def test_move_and_high_availability(admin, sim, cid):
+    p, node = pl.vm(admin, cid, "DC0_C0_RP0_VM0")["path"], lambda: pl.vm(admin, cid, "DC0_C0_RP0_VM0")["node"]
+    o = pl.places(admin, cid, p)
+    h = {x["name"]: x for x in o["move"]["hosts"]}
+    assert node() not in h and "DC0_H0" in h and not h["DC0_H0"]["why"] and h["DC0_H0"]["storages"] is None and "does not have the network" in h["DC1_H0"]["why"]
+    to = next(n for n in h if n.startswith("DC0_C0"))
+    assert "does not have the network" in pl.refused(admin, cid, "vm_migrate", path=p, to=h["DC1_H0"]["id"])
+    for t in (to, "DC0_H0", to):       # inside its cluster, out of it and back
+        pl.done(admin, cid, "vm_migrate", path=p, to=h[t]["id"])
+        assert node() == t and pl.vm(admin, cid, "DC0_C0_RP0_VM0")["state"] == "powered_on"
+    a = o["ha"]
+    assert a["value"] == "clusterRestartPriority" and not a["on"] and "vSphere HA is off" in a["note"]
+    for value in ("high", "disabled"):
+        pl.done(admin, cid, "vm_ha", path=p, value=value)
+        assert pl.places(admin, cid, p)["ha"]["value"] == value
+    assert "not in a cluster" in pl.places(admin, cid, pl.vm(admin, cid, "DC0_H0_VM0")["path"])["ha"]["why"]
+
+
 def test_create_and_change(admin, sim, cid):
     o = admin(f"connections/{cid}/vm-options?node=DC1_C0_H1")
     assert o["node"] == "DC1_C0_H1" and "DC0_H0" in o["nodes"] and {x["name"] for x in o["networks"]} == {"VM Network", "DC1_DVPG0"} and len(o["storages"]) == 1

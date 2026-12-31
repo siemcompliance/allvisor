@@ -94,6 +94,38 @@ def test_snapshots(admin, xen, cid):
     pl.done(admin, cid, "vm_power_on", path=p)
 
 
+def test_move_and_high_availability(admin, xen, cid):
+    p, n, w = path(admin, cid, xen, xen.db), "db", xen.p
+    now = lambda: pl.vm(admin, cid, n)["node"]
+    if now() == "xcp1":
+        w.db["VM"][xen.db]["resident_on"] = w.h[1]
+        admin(f"connections/{cid}/refresh_now", {})
+    h, = pl.places(admin, cid, p)["move"]["hosts"]       # one of its disks is only in xcp2
+    assert h["name"] == "xcp1" and not h["why"] and {s["name"] for s in h["storages"]} == {"Shared NAS", "Local storage (xcp1)"}
+    assert "choose the storage" in pl.refused(admin, cid, "vm_migrate", path=p, to=h["id"])
+    xen.log()
+    pl.done(admin, cid, "vm_migrate", path=p, to=h["id"], storage=next(s["id"] for s in h["storages"] if s["name"] == "Shared NAS"))
+    assert now() == "xcp1" and xen.log() == ["VM.migrate_send db"] and all("Shared NAS" in d["file"] for d in pl.look(admin, cid, p)["disks"])
+    h, = pl.places(admin, cid, p)["move"]["hosts"]
+    assert h["storages"] is None and not h["why"]
+    w.fails["VM.assert_can_boot_here"] = ["HOST_NOT_ENOUGH_FREE_MEMORY", "1", "2"]
+    assert "not enough free memory" in pl.places(admin, cid, p)["move"]["hosts"][0]["why"] and "not enough free memory" in pl.refused(admin, cid, "vm_migrate", path=p, to=h["id"])
+    del w.fails["VM.assert_can_boot_here"]
+    w.db["host"][w.h[1]]["enabled"] = False
+    assert "maintenance" in pl.places(admin, cid, p)["move"]["hosts"][0]["why"]
+    w.db["host"][w.h[1]]["enabled"] = True
+    pl.done(admin, cid, "vm_migrate", path=p, to=h["id"])
+    assert now() == "xcp2" and xen.log() == ["VM.pool_migrate db"]
+    a = pl.places(admin, cid, p)["ha"]
+    assert a["value"] == "" and not a["on"] and "is off in this pool" in a["note"]
+    assert "no effect yet" in " ".join(pl.done(admin, cid, "vm_ha", path=p, value="restart")["warnings"]) and w.db["VM"][xen.db]["ha_restart_priority"] == "restart"
+    w.fails["VM.set_ha_restart_priority"] = ["HA_OPERATION_WOULD_BREAK_FAILOVER_PLAN"]
+    assert "enough free memory to guarantee" in pl.change(admin, cid, "vm_ha", path=p, value="best-effort")["output"]
+    del w.fails["VM.set_ha_restart_priority"]
+    pl.done(admin, cid, "vm_ha", path=p, value="")
+    xen.log()
+
+
 def test_create_and_change(admin, xen, cid):
     db, before = xen.p.db, {k: len(xen.p.db[k]) for k in ("VM", "VDI", "VBD")}
     o = admin(f"connections/{cid}/vm-options")
@@ -258,4 +290,13 @@ def test_mcp(admin, panel, xen, cid):
     tm.decide(admin, r["request_id"])
     assert ai.ends(r["request_id"])["state"] == "done" and "no network with that name" in ai.no("delete_vm_network", server="Pool", name="gone") and "has to be one of" in ai.no("create_vm_network", server="Pool", name="z", goes_on="z")
     assert "not available on XCP-ng" in ai.no("change_network", server="Pool", operation="create_bridge", name="x")
+    w = ai("get_vm_places", server="Pool", vm="db")
+    assert {"move_vm", "set_vm_high_availability"} <= set(x["can_do"]) and len(w["can_move_to"]) == 1 and w["if_its_server_fails"]["now"] == ""
+    t = w["can_move_to"][0]
+    r = ai("move_vm", server="Pool", vm="db", to=t["name"], **({"storage": t["storages"][0]["name"]} if t.get("storages") else {}))
+    tm.decide(admin, r["request_id"])
+    assert ai.ends(r["request_id"])["state"] == "done" and ai("get_vm", server="Pool", vm="db")["node"] == t["name"] and "It can go to" in ai.no("move_vm", server="Pool", vm="db", to="z")
+    r = ai("set_vm_high_availability", server="Pool", vm="db", value="restart")
+    tm.decide(admin, r["request_id"])
+    assert ai.ends(r["request_id"])["state"] == "done"
     assert "Shut down" in str(ai.raw("delete_vm", server="Pool", vm="db"))

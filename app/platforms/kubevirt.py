@@ -17,7 +17,7 @@ from . import lans, machines
 from .web import Line, Refused, follow
 
 NAME, PORT, TRANSPORT, NODES = "KubeVirt, OpenShift or Harvester", 6443, "tls", True
-OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete", *machines.OPS, *lans.OPS)
+OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete", *machines.OPS, *lans.OPS, "vm_migrate")
 LIVE, VLAN = {"disk_expand"}, False
 VM_NAME, VM_NAME_HELP = r"[a-z0-9]([-a-z0-9]{0,55}[a-z0-9])?", "The name has up to 57 lowercase letters, numbers and hyphens, and starts and ends with a letter or a number."
 SYSTEMS = machines.LINUX_WINDOWS
@@ -54,6 +54,7 @@ rules:
 - {apiGroups: [k8s.cni.cncf.io], resources: [network-attachment-definitions], verbs: [get, list, create, delete]}
 - {apiGroups: [kubevirt.io], resources: [virtualmachineinstances], verbs: [get, list]}
 - {apiGroups: [kubevirt.io], resources: [virtualmachines], verbs: [get, list, create, patch, delete]}
+- {apiGroups: [kubevirt.io], resources: [virtualmachineinstancemigrations], verbs: [get, create, delete]}
 - {apiGroups: [subresources.kubevirt.io], resources: [virtualmachines/start, virtualmachines/stop, virtualmachines/restart, virtualmachineinstances/pause, virtualmachineinstances/unpause, virtualmachineinstances/reset], verbs: [update]}
 - {apiGroups: [subresources.kubevirt.io], resources: [virtualmachines/expand-spec], verbs: [get]}
 - {apiGroups: [snapshot.kubevirt.io], resources: [virtualmachinesnapshots, virtualmachinerestores], verbs: [get, list, create, delete]}
@@ -554,6 +555,73 @@ def network_perform(conn, secret, o, limit):
             s.order("DELETE", f"{at}/{n}")
         else:
             s.order("POST", at, dict(apiVersion=NADS[6:], kind="NetworkAttachmentDefinition", metadata=dict(name=n, namespace=ns), spec=dict(config=json.dumps(o["config"]))))
+    return ""
+
+
+# ---------- moving it. If its node fails, the cluster itself starts it on another ----------
+MOVES = ("powered_on",)
+ANY = "any"
+
+
+def _ready(n):
+    return any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"].get("conditions") or [])
+
+
+def moves(conn, secret, e, others):
+    with session(conn, secret) as s:
+        _, i, *_ = _find(s, e["path"])
+        nodes = s.optional(CORE, "nodes", False)
+    if not i:
+        raise NotPossible("The VM is no longer running.")
+    c = next((c for c in (i.get("status") or {}).get("conditions") or [] if c.get("type") == "LiveMigratable"), None)
+    if c and c.get("status") == "False":
+        raise NotPossible(f"KubeVirt cannot move this VM while it runs: {c.get('message') or c.get('reason')}")
+    can = [n for n in nodes if (n["metadata"].get("labels") or {}).get("kubevirt.io/schedulable") == "true" and n["metadata"]["name"] != e["node"]]
+    l = [dict(id=n["metadata"]["name"], name=n["metadata"]["name"], storages=None, why="That node does not take VMs now." if n.get("spec", {}).get("unschedulable") or not _ready(n) else "") for n in can]
+    if nodes and not l:
+        return dict(hosts=[], note="There is no other node that can run VMs.")
+    return dict(hosts=[dict(id=ANY, name="the node the cluster chooses", storages=None, why="")] + sorted(l, key=lambda h: h["name"]), note="")
+
+
+def move_order(conn, e, to, storage, way):
+    ns, _, n = e["path"].partition("/")
+    return "Move it", dict(vm=e["path"], uid=e["uid"], node="" if to["id"] == ANY else to["id"], was=e["node"]), f"virtctl migrate {n} -n {ns}" + ("" if to["id"] == ANY else f" --addedNodeSelector kubernetes.io/hostname={to['id']}"), []
+
+
+WAIT = 90       # seconds for the cluster to find a node for it
+
+
+def place_perform(conn, secret, o, limit, others):
+    with session(conn, secret) as s:
+        v, i, ns, n = _find(s, o["vm"])
+        if v["metadata"]["uid"] != o["uid"] or not i or (i.get("status") or {}).get("nodeName") != o["was"]:
+            raise NotPossible("The VM is no longer running where it was. Press \"Refresh\".")
+        at = f"{KV}/namespaces/{ns}/virtualmachineinstancemigrations"
+        labels = next(iter([(x["metadata"].get("labels") or {}).get("kubernetes.io/hostname") for x in [_get(s, f"{CORE}/nodes/{o['node']}")] if x]), None) if o["node"] else None
+        if o["node"] and not labels:
+            raise NotPossible("That node is no longer in the cluster.")
+        try:       # strict: an older KubeVirt would ignore the node without saying so
+            m = s.order("POST", f"{at}?fieldValidation=Strict", dict(apiVersion="kubevirt.io/v1", kind="VirtualMachineInstanceMigration", metadata=dict(generateName="allvisor-", namespace=ns), spec=dict(vmiName=n, **({"addedNodeSelector": {"kubernetes.io/hostname": labels}} if o["node"] else {}))))["metadata"]["name"]
+        except Refused as e:
+            if o["node"] and "addedNodeSelector" in str(e):
+                raise NotPossible("This version of KubeVirt does not let the node be chosen. Choose that the cluster decides.")
+            raise
+        t0, asked = time.time(), []
+
+        def ended():
+            x = _get(s, f"{at}/{m}")
+            st = (x or {}).get("status") or {}
+            if x is None:       # it was withdrawn before beginning
+                return "gone"
+            if st.get("phase") in ("Succeeded", "Failed"):
+                return (st.get("migrationState") or {}).get("failureReason") or "It gave no reason." if st["phase"] == "Failed" else "ok"
+            if st.get("phase") in (None, "", "Pending", "Scheduling") and time.time() - t0 > WAIT and not asked:
+                asked.append(1)
+                s.order("DELETE", f"{at}/{m}")
+            return None
+        r = follow(ended, limit, "The move has not finished in time. The cluster goes on with it.")
+        if r != "ok":
+            raise ConnectionFailure("It was not moved, and it keeps running where it was. " + ("The cluster did not find a node for it: the others may not have enough free memory, or a processor that is too different." if asked else r))
     return ""
 
 

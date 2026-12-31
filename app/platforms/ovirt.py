@@ -11,11 +11,11 @@ from contextlib import contextmanager
 from ..esxi_config import NotPossible
 from ..proxmox import NoAnswer
 from ..ssh import ConnectionFailure
-from . import lans, machines
+from . import lans, machines, places
 from .web import Line, Refused, follow
 
 NAME, PORT, TRANSPORT, NODES = "oVirt or OLVM", 443, "tls", True
-OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete", *machines.OPS, *lans.OPS)
+OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete", *machines.OPS, *lans.OPS, *places.OPS)
 LIVE, VLAN = {"nic_add", "nic_network", "disk_add", "disk_expand", "cd_set"}, False
 VM_NAME, VM_NAME_HELP = r"[A-Za-z0-9_.-]{1,79}", "The name has only letters, numbers and . _ - (up to 79)."
 SYSTEMS = machines.LINUX_WINDOWS
@@ -387,6 +387,72 @@ def network_perform(conn, secret, o, limit):
             except ConnectionFailure as x:
                 raise ConnectionFailure(f"{e} The network that had been created could not be removed: {x}")
             raise
+    return ""
+
+
+# ---------- moving it, and high availability ----------
+MOVES = ("powered_on",)
+
+
+def moves(conn, secret, e, others):
+    if e["_raw"] != "up":
+        raise NotPossible("The VM is still starting or stopping. Try again in a moment.")
+    with session(conn, secret) as s:
+        v, hosts = _find(s, e["path"]), s.list("/hosts", "host")
+    p = v.get("placement_policy") or {}
+    if p.get("affinity") == "pinned":
+        raise NotPossible("The engine has it pinned to its host. Change that there first.")
+    only, now = {h.get("id") for h in _in(p, "hosts", "host")}, (v.get("host") or {}).get("id")
+    l = [dict(id=h["id"], name=h["name"], storages=None, why="That host is not up." if h.get("status") != "up" else "The engine does not let this VM run on that host." if only and h["id"] not in only else "")
+         for h in hosts if (h.get("cluster") or {}).get("id") == e["_place"] and h["id"] != now]
+    return dict(hosts=sorted(l, key=lambda h: h["name"]), note="" if l else "Its cluster has no other host, or this user does not see it.")
+
+
+def move_order(conn, e, to, storage, way):
+    return "Move it", dict(vm=e["path"], host=to["id"]), f"POST {ROOT}/vms/{e['path']}/migrate", []
+
+
+PRIORITY = [("100", "Start it on another host, among the first"), ("50", "Start it on another host"), ("1", "Start it on another host, among the last"), ("", "Leave it stopped")]
+
+
+def ha(conn, secret, e):
+    if e["_engine"]:
+        raise NotPossible("It is the VM of the engine itself, which has its own high availability.")
+    with session(conn, secret) as s:
+        h = _find(s, e["path"]).get("high_availability") or {}
+    n = _n(h.get("priority"))
+    return dict(value=("100" if n > 66 else "50" if n > 33 else "1") if _yes(h.get("enabled")) else "", choices=PRIORITY, on=True, note="")
+
+
+def ha_order(e, value, h):
+    return "Save it in the engine", dict(vm=e["path"], priority=value), f"PUT {ROOT}/vms/{e['path']}", ["For this to work, the hosts need their power management set up in the engine: it has to be able to turn a host off to be sure that the VM does not run there any more."] if value else []
+
+
+SETTLE = 20      # seconds before believing that a VM that is still in the same host is not going to leave it
+
+
+def place_perform(conn, secret, o, limit, others):
+    with session(conn, secret) as s:
+        at = f"/vms/{o['vm']}"
+        v = _find(s, o["vm"])
+        if o["place"] == "vm_ha":
+            s.order("PUT", at, dict(high_availability=dict(enabled=bool(o["priority"]), **(dict(priority=int(o["priority"])) if o["priority"] else {}))))
+            return ""
+        if v.get("status") != "up":
+            raise NotPossible("The VM is no longer running.")
+        s.order("POST", f"{at}/migrate", dict(host=dict(id=o["host"])))
+        t0 = time.time()
+
+        def there():
+            x = s.get(at)
+            if x.get("status") == "up" and (x.get("host") or {}).get("id") == o["host"]:
+                return ""
+            if x.get("status") in ("down", "paused", "unknown", "not_responding"):
+                raise NoAnswer(f"The engine says that the VM is {x['status'].replace('_', ' ')}. Look at its events before doing anything else.")
+            return "It was not moved, and it keeps running where it was. The events of the engine say why." if x.get("status") == "up" and time.time() - t0 > SETTLE else None
+        r = follow(there, limit, "The move has not finished in time. The engine goes on with it.")
+        if r:
+            raise ConnectionFailure(r)
     return ""
 
 

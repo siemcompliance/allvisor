@@ -17,7 +17,7 @@ from . import lans, machines
 from .web import Line, Refused, follow
 
 NAME, PORT, TRANSPORT, NODES = "Nutanix AHV", 9440, "tls", True
-OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete", *machines.OPS, *lans.OPS)
+OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete", *machines.OPS, *lans.OPS, "vm_migrate")
 LIVE, VLAN, DISK_REMOVE_DELETES = {"nic_add", "nic_network", "disk_add", "disk_expand", "cd_set"}, False, True
 VM_NAME, VM_NAME_HELP = r"[^\x00-\x1f]{1,79}", "The name has between 1 and 79 characters."
 SYSTEMS = machines.LINUX_WINDOWS
@@ -346,6 +346,33 @@ def network_perform(conn, secret, o, limit):
         else:
             j, tag = s.get(f"{SUBNETS}/{o['uid']}")
             s.order(limit, "DELETE", f"{SUBNETS}/{o['uid']}", tag=tag or ((j.get("data") or {}).get("$reserved") or {}).get("ETag"))
+    return ""
+
+
+# ---------- moving it. What to do if its host fails is up to the cluster, not to each VM ----------
+MOVES = ("powered_on",)
+
+
+def moves(conn, secret, e, others):
+    if e["_cvm"]:
+        raise NotPossible("It is an agent VM of Nutanix: it belongs to its host and is not moved.")
+    with session(conn, secret) as s:
+        hosts, now = s.list(CLUSTERS + "/config/hosts"), _id(_find(s, e["path"])[0], "host")
+    l = [dict(id=h["extId"], name=h.get("hostName") or h["extId"], storages=None, why="" if h.get("nodeStatus") in (None, "NORMAL") and h.get("maintenanceState") in (None, "normal", "") else "That host does not take VMs now.")
+         for h in hosts if (h.get("cluster") or {}).get("uuid") == e["_place"] and h["extId"] != now]
+    return dict(hosts=sorted(l, key=lambda h: h["name"]), note="" if l else "Its cluster has no other host.")
+
+
+def move_order(conn, e, to, storage, way):
+    return "Move it", dict(vm=e["path"], host=to["id"]), f"POST {VMS}/{e['path']}/$actions/migrate-to-host", []
+
+
+def place_perform(conn, secret, o, limit, others):
+    with session(conn, secret) as s:
+        v, tag = _find(s, o["vm"])
+        if v.get("powerState") != "ON":
+            raise NotPossible("The VM is no longer running.")
+        s.order(limit, "POST", f"{VMS}/{o['vm']}/$actions/migrate-to-host", dict(host=dict(extId=o["host"])), tag)
     return ""
 
 

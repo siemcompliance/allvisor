@@ -82,7 +82,7 @@ class Prism(World):
 
     def vm(self, name, on=False, **k):
         i = U()
-        self.vms[i] = {**dict(extId=i, name=name, powerState="ON" if on else "OFF", numSockets=2, numCoresPerSocket=2, numThreadsPerCore=1, memorySizeBytes=4 * GB, bootConfig={"$objectType": "vmm.v4.ahv.config.UefiBoot"}, guestTools=dict(isReachable=True, guestOsVersion="Debian 13"),
+        self.vms[i] = {**dict(extId=i, name=name, cluster=dict(extId=self.c1), powerState="ON" if on else "OFF", numSockets=2, numCoresPerSocket=2, numThreadsPerCore=1, memorySizeBytes=4 * GB, bootConfig={"$objectType": "vmm.v4.ahv.config.UefiBoot"}, guestTools=dict(isReachable=True, guestOsVersion="Debian 13"),
                               disks=[dict(extId=U(), diskAddress=dict(busType="SCSI", index=0), backingInfo=dict(diskExtId=U(), diskSizeBytes=20 * GB, storageContainer=dict(extId=self.box["containerExtId"])))],
                               nics=[dict(backingInfo=dict(model="VIRTIO", macAddress="50:6b:8d:00:00:01"), networkInfo=dict(subnet=dict(extId=self.net["extId"]), ipv4Info=dict(learnedIpAddresses=[dict(value="10.0.0.9", prefixLength=32)])))], tag=0), **k}
         if on:
@@ -242,6 +242,10 @@ class Prism(World):
         if what == "revert":
             v["name"] = next(y["was"] for x in self.points.values() for y in x["vmRecoveryPoints"] if y["extId"] == d["vmRecoveryPointExtId"])
             return
+        if what == "migrate-to-host":
+            assert v["powerState"] == "ON" and d["host"]["extId"] in [h["extId"] for h in self.host]
+            v["host"] = dict(extId=d["host"]["extId"])
+            return
         to = {"power-on": "ON", "power-off": "OFF", "shutdown": "OFF", "reboot": "ON", "reset": "ON"}[what]
         if what == "shutdown":       # the task ends once the request is made
             return self.soon(1, lambda: v.update(powerState=v["powerState"] if v["extId"] in self.deaf else "OFF"))
@@ -257,7 +261,9 @@ class Engine(World):
         self.profile = dict(id=U(), name="p1", network=dict(id=self.net["id"]))
         self.dc, self.cl, self.net2, self.disks, self.iso = U(), U(), dict(id=U(), name="storage"), {}, dict(id=U(), alias="debian ñ.iso", content_type="iso")
         self.profile2 = dict(id=U(), name="p2", network=dict(id=self.net2["id"]))
-        self.nets, self.profiles, self.on, self.setup = [self.net, self.net2], [self.profile, self.profile2], {self.net["id"]: "nic-id"}, None
+        self.nets, self.profiles, self.on, self.setup = [self.net, self.net2], [self.profile, self.profile2], {}, set()
+        self.host2 = dict(self.host, id=U(), name="ovirt2", cluster=dict(id=self.cl))
+        self.on = {h["id"]: {self.net["id"]: "nic-id"} for h in (self.host, self.host2)}
         self.host["cluster"], self.net["data_center"], self.net2["data_center"] = dict(id=self.cl), dict(id=self.dc), dict(id=self.dc)
 
     def unknown(self):
@@ -265,7 +271,7 @@ class Engine(World):
 
     def vm(self, name, status="down", **k):
         i = U()
-        self.vms[i] = {**dict(id=i, name=name, status=status, memory=str(4 * GB), cpu=dict(topology=dict(sockets="2", cores="2", threads="1")), os=dict(type="debian_12x64"), bios=dict(type="q35_ovmf"), origin="ovirt", next_run_configuration_exists="false", high_availability=dict(enabled="false"),
+        self.vms[i] = {**dict(id=i, name=name, cluster=dict(id=self.cl), status=status, memory=str(4 * GB), cpu=dict(topology=dict(sockets="2", cores="2", threads="1")), os=dict(type="debian_12x64"), bios=dict(type="q35_ovmf"), origin="ovirt", next_run_configuration_exists="false", high_availability=dict(enabled="false"),
                               disk_attachments=dict(disk_attachment=[dict(bootable="true", interface="virtio_scsi", disk=dict(id=U(), alias=name + "_Disk1", provisioned_size=str(20 * GB), storage_type="image", storage_domains=dict(storage_domain=[dict(id=self.sd["id"])])))]),
                               nics=dict(nic=[dict(name="nic1", interface="virtio", mac=dict(address="56:6f:00:00:00:01"), vnic_profile=dict(id=self.profile["id"]))]), cdroms=dict(cdrom=[dict(id=U())])), **k}
         if status == "up":
@@ -279,13 +285,13 @@ class Engine(World):
     def answer(self, m, p, q, d, req):
         assert req.headers["Version"] == "4" and req.headers["Accept"] == "application/json"
         p = p.removeprefix("/ovirt-engine/api")
-        fixed = {"": dict(product_info=dict(name="oVirt Engine", version=dict(full_version="4.5.6-1.el9"))), "/hosts": dict(host=[self.host]), "/storagedomains": dict(storage_domain=[self.sd, dict(id=U(), name="glance", type="image")]), "/networks": dict(network=self.nets), "/vnicprofiles": dict(vnic_profile=self.profiles), "/vms": dict(vm=list(self.vms.values())) if self.vms else {}, f"/hosts/{self.host['id']}": self.host,
+        fixed = {"": dict(product_info=dict(name="oVirt Engine", version=dict(full_version="4.5.6-1.el9"))), "/hosts": dict(host=[self.host, self.host2]), "/storagedomains": dict(storage_domain=[self.sd, dict(id=U(), name="glance", type="image")]), "/networks": dict(network=self.nets), "/vnicprofiles": dict(vnic_profile=self.profiles), "/vms": dict(vm=list(self.vms.values())) if self.vms else {}, f"/hosts/{self.host['id']}": self.host, f"/hosts/{self.host2['id']}": self.host2,
                  "/clusters": dict(cluster=[dict(id=self.cl, name="Default", data_center=dict(id=self.dc))]), f"/datacenters/{self.dc}/storagedomains": dict(storage_domain=[dict(self.sd, status="active"), dict(id=U(), name="old", type="data", status="maintenance")]), f"/storagedomains/{self.sd['id']}/disks": dict(disk=[self.iso, *self.disks.values()])}
         if p == "/vms" and m == "POST":
             return 201, self.made(d)
         if p in fixed and m == "GET":
             return fixed[p]
-        if x := re.fullmatch(f"/(?:networks|clusters/{self.cl}/networks|hosts/{self.host['id']}/([a-z]+))(/.+)?", p) or re.fullmatch("/networks/(.+)", p):
+        if x := re.fullmatch(f"/(?:networks|clusters/{self.cl}/networks|hosts/({self.host['id']}|{self.host2['id']})/([a-z]+))(/.+)?", p) or re.fullmatch("/networks/(.+)", p):
             return self.network(m, p, d)
         if p.startswith("/disks/"):
             return self.disks[p[7:]]
@@ -294,7 +300,7 @@ class Engine(World):
         if not v:
             raise No(404, dict(reason="Operation Failed", detail="Entity not found"))
         if not x[2] and m == "PUT":
-            assert v["status"] == "down"
+            assert v["status"] == "down" or set(d) == {"high_availability"}
             if int(d.get("memory", v["memory"])) > int(d.get("memory_policy", v).get("max", 2**60)):
                 raise No(400, dict(reason="Operation Failed", detail="[Cannot edit VM. The maximum memory is less than the memory.]"))
             v.update({k: str(y) if k == "memory" else y for k, y in d.items()})
@@ -312,8 +318,13 @@ class Engine(World):
             return dict(reported_device=[dict(name="ens3", ips=dict(ip=[dict(address="10.0.0.8", version="v4"), dict(address="fe80::1", version="v6")]))]) if v["status"] == "up" else {}
         if x[2] == "snapshots":
             return self.snapshot(m, v, x[3], bool(x[4]), d)
-        assert m == "POST" and d == {}
         s = v["status"]
+        if x[2] == "migrate":
+            assert m == "POST" and s == "up" and d["host"]["id"] == self.host2["id"]
+            v["status"] = "migrating"
+            self.soon(.5, lambda: v.update(status="up", **({} if self.fails.pop("migrate", None) else {"host": d["host"]})))
+            return dict(status="complete")
+        assert m == "POST" and d == {}
         if x[2] == "start":
             if s not in ("down", "suspended", "paused"):
                 self.busy("Cannot run VM. VM is running.")
@@ -336,10 +347,10 @@ class Engine(World):
         return dict(status="complete")
 
     def network(self, m, p, d):
-        last = p.rpartition("/")[2]
+        last, h = p.rpartition("/")[2], p.split("/")[2] if p.startswith("/hosts/") else ""
         if m == "GET":
             if last == "networkattachments":
-                return dict(network_attachment=[dict(id="a" + n, network=dict(id=n), host_nic=dict(id=i)) for n, i in self.on.items()])
+                return dict(network_attachment=[dict(id="a" + n, network=dict(id=n), host_nic=dict(id=i)) for n, i in self.on[h].items()])
             return dict(network=[dict(n, usages=dict(usage=["vm", "management", "display"] if n is self.net else ["vm"])) for n in self.nets])
         if p == "/networks":
             assert d["usages"] == dict(usage=["vm"]) and d["data_center"]["id"] == self.dc
@@ -350,20 +361,19 @@ class Engine(World):
         if last == "networks":
             assert d["required"] is False
         elif last == "setupnetworks":
-            assert d["check_connectivity"] is True and self.setup is None
+            assert d["check_connectivity"] is True and h not in self.setup
             if e := self.fails.pop("setup", None):
                 self.busy(e)
             for x in (d.get("modified_network_attachments") or {}).get("network_attachment") or []:
                 assert x["host_nic"]["id"] == "nic-id"
-                self.on[x["network"]["id"]] = "nic-id"
+                self.on[h][x["network"]["id"]] = "nic-id"
             for x in (d.get("removed_network_attachments") or {}).get("network_attachment") or []:
-                self.on.pop(x["id"][1:])
-            self.setup = True
+                self.on[h].pop(x["id"][1:])
+            self.setup.add(h)
         elif last == "commitnetconfig":
-            assert self.setup
-            self.setup = None
+            self.setup.remove(h)
         else:
-            assert m == "DELETE" and last not in self.on
+            assert m == "DELETE" and not any(last in x for x in self.on.values())
             self.nets[:] = [n for n in self.nets if n["id"] != last]
         return {}
 
@@ -490,7 +500,11 @@ class Cluster(World):
         if p == "/apis/snapshot.kubevirt.io":
             return dict(preferredVersion=dict(groupVersion=self.snap))
         if p == "/api/v1/nodes":
-            return self.items([dict(metadata=dict(name=n, labels=lb), status=dict(capacity=dict(cpu="32", memory="131072Ki" if n == "x" else "134217728Ki"), conditions=[dict(type="Ready", status="True")])) for n, lb in (("cp1", {}), ("node1", {"kubevirt.io/schedulable": "true"}), ("node2", {"kubevirt.io/schedulable": "false"}))], q)
+            return self.items([dict(metadata=dict(name=n, labels=lb), status=dict(capacity=dict(cpu="32", memory="131072Ki" if n == "x" else "134217728Ki"), conditions=[dict(type="Ready", status="True")])) for n, lb in (("cp1", {}), ("node1", {"kubevirt.io/schedulable": "true"}), ("node2", {"kubevirt.io/schedulable": "false"}), ("node3", {"kubevirt.io/schedulable": "true", "kubernetes.io/hostname": "host-3"}))], q)
+        if p == "/api/v1/nodes/node3":
+            return dict(metadata=dict(name="node3", labels={"kubernetes.io/hostname": "host-3"}))
+        if "/virtualmachineinstancemigrations" in p:
+            return self.move(m, p, q, d)
         if p == "/api/v1/namespaces":
             return self.items([dict(metadata=dict(name=n)) for n in ("kube-system", "prod", "test")], q)
         if p == "/apis/storage.k8s.io/v1/storageclasses":
@@ -538,6 +552,29 @@ class Cluster(World):
             raise No(406, "406: Not Acceptable")
         self.act(k, sub, d)
         return 202, ""
+
+    def move(self, m, p, q, d):
+        if m == "POST":
+            assert q["fieldValidation"] == "Strict" and d["kind"] == "VirtualMachineInstanceMigration"
+            if self.old and "addedNodeSelector" in d["spec"]:
+                self.no(400, 'strict decoding error: unknown field "spec.addedNodeSelector"')
+            assert d["spec"].get("addedNodeSelector") in (None, {"kubernetes.io/hostname": "host-3"})
+            n = d["metadata"]["name"] = f"allvisor-{next(self.n)}"
+            self.moving = {n: dict(d, status=dict(phase="Pending"))}
+            why, i = self.fails.pop("migrate", None), self.run[f"{d['metadata']['namespace']}/{d['spec']['vmiName']}"]
+
+            def end():
+                if n in self.moving:
+                    self.moving[n]["status"] = dict(phase="Failed", migrationState=dict(failureReason=why)) if why else dict(phase="Succeeded")
+                    if not why:
+                        i["status"]["nodeName"] = "node3"
+            if why != "pending":
+                self.soon(.5, end)
+            return 201, d
+        n = p.rpartition("/")[2]
+        if n not in self.moving:
+            self.no(404, "not found")
+        return self.moving.pop(n) if m == "DELETE" else self.moving[n]
 
     def act(self, k, sub, d):
         s, was = self.vms[k]["status"], self.vms[k]["status"]["printableStatus"]

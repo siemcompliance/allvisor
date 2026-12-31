@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import pytest
@@ -281,3 +282,92 @@ def test_goes_away(admin, lab, cid):
     assert "SSH" in pl.server(admin, cid)["error"]
     admin(f"connections/{cid}/remove", {})
     assert not [x for x in admin("connections") if x["id"] == cid]
+
+
+@pytest.fixture(scope="module")
+def second(admin, lab, cid):
+    """Another server, with its own libvirt, on this same computer."""
+    d = tempfile.mkdtemp(prefix="kvm2-", dir="/var/tmp")
+    os.chmod(d, 0o755)
+    subprocess.run(["ssh-keygen", "-q", "-t", "ecdsa", "-N", "", "-f", d + "/hk"], check=True)
+    shutil.copy(lab["key"], d + "/keys")
+    p = subprocess.Popen(["sh", ROOT_DIR + "/tests/lab/second_kvm.sh", d, "127.0.1.32", "2232"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    subprocess.run(["ssh-keygen", "-q", "-t", "ecdsa", "-N", "", "-f", d + "/me"], check=True)
+    open(d + "/keys", "a").write(open(d + "/me.pub").read())
+
+    def run(c, ok=True):
+        r = subprocess.run(["ssh", "-n", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-i", d + "/me", "-p", "2232", "root@127.0.1.32", c], capture_output=True, text=True)
+        assert r.returncode == 0 or not ok, r.stderr
+        return r.stdout.strip()
+    try:
+        assert p.stdout.readline() == "READY\n"
+        end = time.time() + 20
+        while run("virsh -q list; echo $?", False)[-1:] != "0" and time.time() < end:
+            time.sleep(.5)
+        yield dict(d=d, sh=run, id=pl.add(admin, type="kvm", name="KVM 2", address="127.0.1.32", port=2232, user="root"))
+    finally:
+        p.stdin.close()
+        p.wait(60)
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_move_to_another_server(admin, lab, cid, second):
+    a, b, n = cid, second["id"], lab["pool"][:6] + "move"
+    there = lambda: second["sh"]("virsh -q list --name --all").split()
+    disk = f"{lab['d']}/{n}.qcow2"
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", disk, "2G"], check=True)
+    subprocess.run(["qemu-io", "-c", "write -P 7 1M 200M", disk], check=True, capture_output=True)
+    net = "<network><name>{0}</name><bridge name='{0}'/></network>".format(n)
+    open(lab["d"] + "/net.xml", "w").write(net)
+    v("net-define", lab["d"] + "/net.xml")
+    try:
+        v("net-start", n)
+        open(lab["d"] + "/x.xml", "w").write(f"""<domain type='qemu'><name>{n}</name><memory unit='MiB'>128</memory><vcpu>1</vcpu><os><type arch='x86_64' machine='q35'>hvm</type></os><cpu mode='custom'><model>qemu64</model></cpu>
+<devices><disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='{disk}'/><target dev='vda' bus='virtio'/></disk><interface type='network'><source network='{n}'/><model type='virtio'/></interface></devices></domain>""")
+        v("define", lab["d"] + "/x.xml")
+        admin(f"connections/{a}/refresh_now", {})
+        p = pl.vm(admin, a, n)["path"]
+        assert "while it is running" in pl.places(admin, a, p)["move"]["why"] and "while it is running" in pl.refused(admin, a, "vm_migrate", path=p, to=str(b))
+        pl.done(admin, a, "vm_power_on", path=p)
+        h = lambda: next(x for x in pl.places(admin, a, p)["move"]["hosts"] if x["id"] == str(b))
+        assert n in h()["why"] and "network" in h()["why"] and "does not have the network" in pl.refused(admin, a, "vm_migrate", path=p, to=str(b))
+        open(second["d"] + "/net.xml", "w").write(net.replace(f"bridge name='{n}'", f"bridge name='{n[:-1]}2'"))       # both see the same bridges here
+        second["sh"](f"virsh net-define {second['d']}/net.xml; virsh net-start {n}")
+        assert "It has no storage pool" in h()["why"]
+        second["sh"]("virsh pool-create-as images dir --target /var/lib/libvirt/images")
+        assert not h()["why"] and [s["id"] for s in h()["storages"]] == ["images"]
+        assert "choose the storage" in pl.refused(admin, a, "vm_migrate", path=p, to=str(b)) and "Choose from the list where" in pl.refused(admin, a, "vm_migrate", path=p, to="999")
+
+        # something fails: it goes on where it was, and nothing is left on the other side
+        second["sh"]("mount --bind /usr/bin/false /usr/bin/qemu-system-x86_64")
+        r = pl.change(admin, a, "vm_migrate", path=p, to=str(b), storage="images")
+        assert r["state"] == "failed" and "keeps running on KVM 1" in r["output"], r["output"]
+        second["sh"]("umount /usr/bin/qemu-system-x86_64")
+        assert v("domstate", n) == "running" and not there() and not second["sh"]("ls /var/lib/libvirt/images; ls -d /run/allvisor-* 2>/dev/null; true")
+
+        # what carries the data is cut in the middle: it must not end up in both, or in none
+        def cut():
+            while not second["sh"](f"virsh -q domstate {n} 2>/dev/null; true", False):
+                time.sleep(.05)
+            subprocess.run(["pkill", "-f", "ssh -N -o BatchMode"])
+        threading.Thread(target=cut, daemon=True).start()
+        r = pl.change(admin, a, "vm_migrate", path=p, to=str(b), storage="images")
+        assert r["state"] in ("failed", "uncertain") and v("domstate", n) == "running" and not there(), r["output"]
+        second["sh"]("rm -f /var/lib/libvirt/images/*")
+
+        second["sh"](f"touch /var/lib/libvirt/images/{n}.qcow2")       # the name is taken
+        r = pl.done(admin, a, "vm_migrate", path=p, to=str(b), storage="images")
+        assert "not deleted" in " ".join(r["warnings"]) and "running on KVM 2" in r["output"]
+        assert n not in v("list", "--all", "--name").split() and second["sh"](f"virsh -q domstate {n}") == "running"
+        there_now = pl.vm(admin, b, n)
+        assert there_now["state"] == "powered_on" and there_now["ds"] == "images" and not [w for w in pl.server(admin, a)["inventory"]["vms"] if w["name"] == n]
+        assert f"{n}-2.qcow2" in second["sh"](f"virsh dumpxml {n} --inactive") and os.path.exists(disk)
+        assert "read 209715200" in second["sh"](f"qemu-io -U -r -c 'read -P 7 1M 200M' /var/lib/libvirt/images/{n}-2.qcow2") and not second["sh"]("ls -d /run/allvisor-* 2>/dev/null; true")
+        assert int(second["sh"](f"du -m /var/lib/libvirt/images/{n}-2.qcow2").split()[0]) < 400
+
+        # and back, straight from one server to the other
+        r = pl.done(admin, b, "vm_migrate", path=p, to=str(a), storage=lab["pool"], way="direct")
+        assert "without encryption" in " ".join(r["warnings"]) and v("domstate", n) == "running" and not there() and pl.vm(admin, a, n)["state"] == "powered_on"
+    finally:
+        for c in (("destroy", n), ("undefine", n), ("net-destroy", n), ("net-undefine", n)):
+            v(*c, ok=False)

@@ -55,7 +55,7 @@ def test_inventory(admin, panel, x):
     i = c["inventory"]
     assert c["error"] is None and c["nodes"] and not panel.stored(x.secret)
     assert i["version"] == dict(nutanix="Prism Central pc.2024.3", ovirt="oVirt Engine 4.5.6-1.el9", kubevirt="KubeVirt v1.8.1 on OpenShift")[x.type]
-    assert [(m["name"], m["cores_per_socket"], m["ram_mb"] // 1024, m["is_powered_on"]) for m in i["machines"]] == dict(nutanix=[("ahv1", 64, 256, True), ("ahv2", 64, 256, True)], ovirt=[("ovirt1", 32, 128, True)], kubevirt=[("node1", 32, 128, True), ("node2", 32, 128, True)])[x.type]
+    assert [(m["name"], m["cores_per_socket"], m["ram_mb"] // 1024, m["is_powered_on"]) for m in i["machines"]] == dict(nutanix=[("ahv1", 64, 256, True), ("ahv2", 64, 256, True)], ovirt=[("ovirt1", 32, 128, True), ("ovirt2", 32, 128, True)], kubevirt=[("node1", 32, 128, True), ("node2", 32, 128, True), ("node3", 32, 128, True)])[x.type]
     assert [(d["name"], d["free_space"] // lab.GB, d["total"] // lab.GB) for d in i["datastores"]] == dict(nutanix=[("default", 600, 1000)], ovirt=[("data1", 600, 1000)], kubevirt=[("ceph-block", 0, 0)])[x.type]
     net = dict(nutanix=["VLAN 20"], ovirt=["ovirtmgmt ñ"], kubevirt=["Pod network", "prod/vlan20"])[x.type]
     a, b = pl.vm(admin, x.cid, "web"), pl.vm(admin, x.cid, "db")
@@ -79,6 +79,57 @@ def test_power(admin, x):
     assert "no longer on the server" in pl.refused(admin, x.cid, "vm_power_on", path="../../hosts")
     if x.type == "nutanix":
         assert "not available on Nutanix AHV" in pl.refused(admin, x.cid, "vm_suspend", path=path(admin, x, "db"))
+
+
+def test_move_and_high_availability(admin, x, monkeypatch):
+    p, q = path(admin, x), path(admin, x, "db")
+    assert "while it is running" in pl.places(admin, x.cid, p)["move"]["why"] and "while it is running" in pl.refused(admin, x.cid, "vm_migrate", path=p, to="z")
+    o = pl.places(admin, x.cid, q)
+    first, there = pl.vm(admin, x.cid, "db")["node"], dict(nutanix="ahv2", ovirt="ovirt2", kubevirt="node3")[x.type]
+    h = {y["name"]: y for y in o["move"]["hosts"]}
+    assert there in h and first not in h and "node2" not in h and all(y["storages"] is None and not y["why"] for y in h.values())
+    assert "Choose from the list" in pl.refused(admin, x.cid, "vm_migrate", path=q, to="z")
+    m = dict(ovirt=ovirt, kubevirt=kubevirt).get(x.type)
+    monkeypatch.setattr(ovirt, "SETTLE", 1)
+    monkeypatch.setattr(kubevirt, "WAIT", 1)
+
+    def perform(to):       # here, and not in the panel, not to wait so long
+        c = dict(x.at, demo=0, fingerprint=proxmox.read_fingerprint(x.at["address"], x.at["port"]))
+        e = m.read(c, x.secret, q)
+        m.place_perform(c, x.secret, dict(m.move_order(c, e, dict(id=to), None, "")[1], place="vm_migrate"), 30, [])
+    if m:
+        x.w.fails["migrate"] = "no room there"
+        with pytest.raises(proxmox.ConnectionFailure, match="keeps running where it was"):
+            perform(h[there]["id"])
+        admin(f"connections/{x.cid}/refresh_now", {})
+        assert pl.vm(admin, x.cid, "db")["node"] == first
+    r = pl.done(admin, x.cid, "vm_migrate", path=q, to=h[there]["id"])
+    assert "keeps running while it moves" in " ".join(r["warnings"]) and pl.vm(admin, x.cid, "db")["node"] == there and pl.look(admin, x.cid, q)["state"] == "powered_on"
+    if x.type == "kubevirt":
+        x.w.run[q]["status"]["nodeName"] = first
+        x.w.old = True
+        assert "does not let the node be chosen" in pl.change(admin, x.cid, "vm_migrate", path=q, to="node3")["output"]
+        x.w.old = False
+        x.w.fails["migrate"] = "pending"       # nobody has room for it: it is withdrawn
+        with pytest.raises(proxmox.ConnectionFailure, match="did not find a node"):
+            perform("any")
+        assert not x.w.moving
+        x.w.run[q]["status"]["conditions"].append(dict(type="LiveMigratable", status="False", message="the volume is not shared"))
+        assert "the volume is not shared" in pl.places(admin, x.cid, q)["move"]["why"]
+    if x.type == "ovirt":
+        assert o["ha"]["value"] == "" and "already like that" in pl.refused(admin, x.cid, "vm_ha", path=q, value="") and "Choose from the list" in pl.refused(admin, x.cid, "vm_ha", path=q, value="z")
+        pl.done(admin, x.cid, "vm_ha", path=q, value="100")
+        assert pl.places(admin, x.cid, q)["ha"]["value"] == "100" and x.w.vms[q]["high_availability"] == dict(enabled=True, priority=100)
+        pl.done(admin, x.cid, "vm_ha", path=q, value="")
+        assert not x.w.vms[q]["high_availability"]["enabled"]
+        x.w.vms[q]["placement_policy"] = dict(affinity="pinned")
+        assert "pinned" in pl.places(admin, x.cid, q)["move"]["why"]
+        x.w.vms[q].update(placement_policy={}, host=dict(id=x.w.host["id"]))
+    else:
+        assert o["ha"] is None and "not available" in pl.refused(admin, x.cid, "vm_ha", path=q, value="z")
+    if x.type == "nutanix":
+        x.w.vms[q]["host"] = dict(extId=x.w.host[0]["extId"])
+    x.orders()
 
 
 def test_snapshots(admin, x):

@@ -14,10 +14,10 @@ from ..config import APP_NAME
 from ..esxi_config import NotPossible
 from ..proxmox import NoAnswer, _open
 from ..ssh import ConnectionFailure
-from . import lans, machines
+from . import lans, machines, places
 
 NAME, PORT, TRANSPORT, NODES = "XCP-ng or XenServer", 443, "tls", True
-OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete", *machines.OPS, *lans.OPS)
+OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete", *machines.OPS, *lans.OPS, *places.OPS)
 LIVE, VLAN = {"nic_add", "nic_network", "disk_add", "cd_set"}, False
 VM_NAME, VM_NAME_HELP = r"[^\x00-\x1f\"\\]{1,79}", "The name has between 1 and 79 characters, without quotes or backslashes."
 SYSTEMS = machines.LINUX_WINDOWS
@@ -38,6 +38,15 @@ WORDS = {
     "SR_BACKEND_FAILURE_44": "There is not enough space in the storage.",
     "SR_FULL": "There is not enough space in the storage.",
     "SR_BACKEND_FAILURE_109": "The chain of snapshots is too long. Delete some and give the server time to clean up.",
+    "VM_LACKS_FEATURE_MIGRATE": "The system inside does not support being moved while it runs. Its guest tools are missing or too old.",
+    "VM_REQUIRES_SR": "It uses a storage that is not seen from there.",
+    "VM_REQUIRES_NETWORK": "It uses a network that is not there.",
+    "VM_INCOMPATIBLE_WITH_THIS_HOST": "The processor of that machine lacks something that the VM is using.",
+    "HOST_DISABLED": "That machine does not take VMs now: it is in maintenance.",
+    "HOST_OFFLINE": "That machine is off or does not respond.",
+    "HA_OPERATION_WOULD_BREAK_FAILOVER_PLAN": "The pool does not have enough free memory to guarantee it if a machine fails.",
+    "HA_CONSTRAINT_VIOLATION_SR_NOT_SHARED": "Its disks are in a storage of only one machine, so no other one could start it.",
+    "HA_CONSTRAINT_VIOLATION_NETWORK_NOT_SHARED": "One of its networks is only on one machine, so no other one could start it.",
     "LICENCE_RESTRICTION": "The license of this XenServer does not include it.",
     "OTHER_OPERATION_IN_PROGRESS": "Another operation is under way with this VM.",
     "RBAC_PERMISSION_DENIED": "The user has no permission for this. It needs the role of VM Power Admin or a higher one.",
@@ -544,6 +553,82 @@ def network_perform(conn, secret, o, limit):
                 except ConnectionFailure as x:
                     raise ConnectionFailure(f"{e} The network that had been created could not be removed: {x}")
                 raise
+    return ""
+
+
+# ---------- moving it, and high availability ----------
+MOVES = ("powered_on",)
+
+
+def moves(conn, secret, e, others):
+    with session(conn, secret) as s:
+        ref, v = _find(s, e["path"])
+        hosts, hm, srs, pbds, vdis = (_all(s, k) for k in ("host", "host_metrics", "SR", "PBD", "VDI"))
+        vbds = [b for b in (_get(s, "VBD", b) for b in v["VBDs"]) if b and b["VDI"] in vdis]
+        mine, cds = {vdis[b["VDI"]]["SR"] for b in vbds if b["type"] == "Disk"}, {vdis[b["VDI"]]["SR"] for b in vbds if b["type"] == "CD"}
+        place, _ = _places(srs, pbds, hosts)
+        l = []
+        for k, x in sorted(hosts.items(), key=lambda y: y[1]["name_label"]):
+            if k == v["resident_on"]:
+                continue
+            h = dict(id=x["uuid"], name=x["name_label"], why="", storages=None)
+            l.append(h)
+            sees = {p["SR"] for p in pbds.values() if p["host"] == k and p["currently_attached"]}
+            if not hm.get(x["metrics"], {}).get("live") or not x["enabled"]:
+                h["why"] = WORDS["HOST_DISABLED" if hm.get(x["metrics"], {}).get("live") else "HOST_OFFLINE"]
+            elif cds - sees:
+                h["why"] = "The ISO in its CD is not seen from there. Eject it first."
+            elif mine - sees:
+                h["storages"] = [dict(id=srs[r]["uuid"], name=n, free_space=max(0, int(srs[r]["physical_size"]) - int(srs[r]["physical_utilisation"]))) for r, n in place.items() if r in sees]
+                if not h["storages"]:
+                    h["why"] = "It has no storage for its disks."
+            else:
+                try:
+                    s.call("VM.assert_can_boot_here", ref, k)
+                except _Failure as x:
+                    h["why"] = str(x)
+    return dict(hosts=l, note="" if l else "This server is on its own. To move VMs between XCP-ng or XenServer servers, join them in a pool.")
+
+
+def move_order(conn, e, to, storage, way):
+    show = f"xe vm-migrate uuid={e['uid']} host-uuid={to['id']} live=true"
+    return "Move it" + (f", and take its disks to {storage['name']}" if storage else ""), dict(uid=e["uid"], host=to["id"], sr=storage["id"] if storage else ""), show + (f" destination-sr-uuid={storage['id']}" if storage else ""), []
+
+
+PRIORITY = [("restart", "Start it on another machine"), ("best-effort", "Start it on another one if there is room"), ("", "Leave it stopped")]
+
+
+def ha(conn, secret, e):
+    with session(conn, secret) as s:
+        _, v = _find(s, e["path"])
+        pool = next(iter(_all(s, "pool").values()))
+    return dict(value=v.get("ha_restart_priority", ""), choices=PRIORITY, on=bool(pool.get("ha_enabled")), note="" if pool.get("ha_enabled") else "High availability is off in this pool, so this has no effect yet. It is turned on once, with a shared storage: xe pool-ha-enable heartbeat-sr-uuids=…")
+
+
+def ha_order(e, value, h):
+    return "Save it in the pool", dict(uid=e["uid"], priority=value), f"xe vm-param-set uuid={e['uid']} ha-restart-priority={value}", ["If a machine fails, the pool waits until it is sure that it is off, and only then starts its VMs on another one."] if value else []
+
+
+def place_perform(conn, secret, o, limit, others):
+    with session(conn, secret) as s:
+        ref, v = _find(s, o["uid"])
+        if o["place"] == "vm_ha":
+            _set(s, "VM.set_ha_restart_priority", ref, o["priority"])
+            return ""
+        if v["power_state"] != "Running":
+            raise NotPossible("The VM is no longer running.")
+        host = _by(s, "host", o["host"], "machine")
+        if not o["sr"]:
+            s.do(limit, "VM.pool_migrate", ref, host, {"live": "true"})
+            return ""
+        h, sr = s.call("host.get_record", host), _by(s, "SR", o["sr"], "storage")
+        sees = {p["SR"] for p in filter(None, (_get(s, "PBD", p) for p in h["PBDs"])) if p["currently_attached"]}
+        network = next((p["network"] for p in filter(None, (_get(s, "PIF", p) for p in h["PIFs"])) if p["management"]), None)
+        if not network:
+            raise NotPossible("That machine does not say through which network it is managed.")
+        disks = {b["VDI"]: sr for b in filter(None, (_get(s, "VBD", b) for b in v["VBDs"])) if b["type"] == "Disk" and (d := _get(s, "VDI", b["VDI"])) and d["SR"] not in sees}
+        dest = s.call("host.migrate_receive", host, network, {}, order=True)
+        s.do(limit, "VM.migrate_send", ref, dest, True, disks, {}, {})
     return ""
 
 

@@ -18,7 +18,7 @@ perform(conn, secret, order, limit)  does it and returns when it has finished
 remarks(e, op)          warnings of its own for an operation
 
 The ones that also create and change VMs have what machines.py says, and the ones that
-create networks what lans.py says.
+create networks what lans.py says. Moving VMs and their high availability, in places.py.
 """
 import json
 import re
@@ -28,7 +28,7 @@ from ..db import database, secret_value
 from ..esxi_config import NotPossible, _p, _plan
 from ..proxmox import NoAnswer
 from ..ssh import ConnectionFailure
-from . import hyperv, kubevirt, kvm, lans, machines, nutanix, ovirt, vcenter, xen
+from . import hyperv, kubevirt, kvm, lans, machines, nutanix, ovirt, places, vcenter, xen
 
 ALL = {"vcenter": vcenter, "hyperv": hyperv, "xen": xen, "kvm": kvm, "nutanix": nutanix, "ovirt": ovirt, "kubevirt": kubevirt}
 OLD = {"esxi": "ESXi", "proxmox": "Proxmox VE"}
@@ -75,6 +75,20 @@ def networks(conn, secret):
     return lans.view(lans.options(m, conn, secret))
 
 
+def _others(conn):
+    """The other servers of the panel of the same platform, with what they are entered with."""
+    with database() as c:
+        return [(dict(x), secret_value(c, f"connection:{x['id']}")) for x in c.execute("SELECT * FROM connections WHERE type=? AND id<>? AND demo=? ORDER BY lower(name)", (conn["type"], conn["id"], conn["demo"]))]
+
+
+def where(conn, secret, path):
+    """Where a VM can be moved, and what happens to it if its server fails."""
+    m = ALL.get(conn["type"])
+    if not m or not set(places.OPS) & set(m.OPS):
+        raise NotPossible(f"This is not here for {name(conn['type'])}.")
+    return places.view(m, conn, secret, path, _others(conn))
+
+
 def guides():
     k = ssh.public_key()
     return {t: dict(name=m.NAME, port=m.PORT, transport=m.TRANSPORT, **m.guide(k)) for t, m in ALL.items()}
@@ -116,9 +130,7 @@ def _elsewhere(conn, uid):
     """The same VM, known by another server of the panel. A copy, a replica or a shared disk: two of them running at once ruin it."""
     if not uid:
         return
-    with database() as c:
-        others = [(dict(x), secret_value(c, f"connection:{x['id']}")) for x in c.execute("SELECT * FROM connections WHERE type=? AND id<>? AND demo=?", (conn["type"], conn["id"], conn["demo"]))]
-    for x, secret in others:
+    for x, secret in _others(conn):
         v = next((v for v in json.loads(x["inventory"] or "{}").get("vms", []) if v.get("uid") == uid), None)
         if not v:
             continue
@@ -172,6 +184,9 @@ def plan_op(conn, secret, op, d):
         title, x, warnings, k = lans.plan(m, conn, secret, op, d)
         text, order, show, more = m.network_order(op, x)
         return dict(_plan(title, [_p(text, dict(order, lan=op), "", show)], warnings + more, **k), no_undo=True, limit=900)
+    if op in places.OPS:
+        title, text, order, show, warnings, limit = places.plan(m, conn, secret, op, d, _others(conn))
+        return dict(_plan(title, [_p(text, dict(order, place=op), "", show)], warnings), no_undo=True, limit=limit)
     e = m.read(conn, secret, str(d.get("path")))
     n, state, d = e["name"], e["state"], dict(d)
     if op in STATES and state not in STATES[op]:
@@ -227,7 +242,7 @@ def execute(conn, secret, steps, progress, limit=900):
         copies.start()
         try:
             m, o = ALL[conn["type"]], p["perform"]
-            text = (m.network_perform if "lan" in o else m.perform)(conn, secret, o, limit)
+            text = m.place_perform(conn, secret, o, limit, _others(conn)) if "place" in o else (m.network_perform if "lan" in o else m.perform)(conn, secret, o, limit)
         except NoAnswer as e:
             return "uncertain", str(e)
         except (ConnectionFailure, NotPossible) as e:

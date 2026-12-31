@@ -27,9 +27,32 @@ export function vmActions(x) {
   return [on && has(x, 'console') && B('Open screen', () => openScreen(x)), !on && B(e === 'suspended' ? 'Resume' : 'Power on', () => vm(x, 'vm_power_on', e === 'suspended' ? 'Resume' : 'Power on'), 'p'),
     on && B('Shut down', () => vm(x, 'vm_shutdown', 'Shut down')),
     menu('More actions', [on && ['Restart', () => vm(x, 'vm_reboot', 'Restart')], on && !lxc(x) && has(x, 'vm_suspend') && ['Suspend', () => vm(x, 'vm_suspend', 'Suspend')], ['Take a snapshot', () => createSnapshot(x)],
+      (e === 'powered_on' || x.conn.type === 'vcenter') && has(x, 'vm_migrate') && x.conn.ops && ['Move to another server', () => moveVm(x)], ad() && x.conn.ops && has(x, 'vm_ha') && ['If its server fails…', () => ifItFails(x)],
       e !== 'powered_off' && ['Power off', () => vm(x, 'vm_power_off', 'Power off'), true], on && !lxc(x) && ['Reset', () => vm(x, 'vm_reset', 'Reset'), true],
       ad() && !on && esxi && ['Remove from the inventory', () => vm(x, 'vm_unregister', 'Remove from the inventory'), true], ad() && !on && has(x, 'vm_delete') && ['Delete the VM and its disks', () => vm(x, 'vm_delete', 'Delete the VM'), true]]),
     esxi && on && h('a.button.p', { href: `#/migrate?source=${x.conn.id}&vm=${encodeURIComponent(n)}` }, 'Migrate')];
+}
+
+const placesOf = async (x, title) => {
+  const zone = h('div', {}, h('p.muted', { role: 'status' }, 'Asking the servers…')), d = dialog(title, zone);
+  try { return [zone, await api(`connections/${x.conn.id}/vm-places?path=${encodeURIComponent(x.o.path)}`), d]; } catch (e) { d.close(); throw e; }
+};
+const nothing = (zone, t) => place(zone, h('.stack', {}, h('.note', {}, t), h('.row.end', {}, cancel('Close'))));
+async function moveVm(x) {
+  const [zone, { move: m }] = await placesOf(x, `Move ${x.n}`), can_ = m.hosts.filter(y => !y.why), cannot = m.hosts.filter(y => y.why);
+  const why = cannot.length > 0 && h('details', { open: !can_.length }, h('summary', {}, can_.length ? 'Where it cannot go, and why' : 'It cannot go to any of the others now'), h('ul.small', {}, cannot.map(y => h('li', {}, h('strong', {}, y.name), `: ${y.why}`))));
+  if (m.why || !can_.length) return nothing(zone, m.why || (cannot.length ? why : m.note));
+  const to = selector('Where to', 'to', can_.map(y => [y.id, y.name])), store = h('div'), choice = to.querySelector('select');
+  const draw = () => { const s = can_.find(y => y.id === choice.value).storages; place(store, s && selector('Storage for its disks', 'storage', s.map(y => [y.id, `${y.name} (${size_text(y.free_space)} free)`]), null, 'Its disks are not seen from there, so they are copied.')); };
+  choice.addEventListener('change', draw); draw();
+  const f = makeForm([m.node && h('p.muted', {}, `It is on ${m.node} now.`), to, store, m.ways.length > 0 && selector('How the data travels', 'way', m.ways), why], 'Review', async d => review(x.conn.id, 'vm_migrate', { ...d, path: x.o.path }, zone, { go_back: () => place(zone, f) }), cancel());
+  place(zone, f); choice.focus();
+}
+async function ifItFails(x) {
+  const [zone, { ha: a }] = await placesOf(x, `If the server of ${x.n} fails`);
+  if (a.why) return nothing(zone, a.why);
+  const f = makeForm([selector('What happens to the VM', 'value', a.choices, a.value), a.note && h('.note.cutoff', {}, a.note)], 'Review', async d => review(x.conn.id, 'vm_ha', { ...d, path: x.o.path }, zone, { go_back: () => place(zone, f) }), cancel());
+  place(zone, f); f.querySelector('select').focus();
 }
 
 function live(x, draw, wait = 'Reading the VM…') {

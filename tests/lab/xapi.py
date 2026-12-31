@@ -35,6 +35,8 @@ class Pool:
             self.vm(n, is_a_template=True)
         for h in self.h:
             self.pif(self.net, h)
+        for h in self.h:
+            self.db["host"][h].update({k + "s": [r for r, x in self.db[k].items() if x["host"] == h] for k in ("PBD", "PIF")})
 
     def new(self, kind, **k):
         r = f"OpaqueRef:{uuid.uuid4()}"
@@ -47,7 +49,7 @@ class Pool:
         return p
 
     def host(self, n):
-        return self.new("host", name_label=n, software_version=dict(product_brand="XCP-ng", product_version="8.3.0", product_version_text_short="8.3"), cpu_info=dict(cpu_count="32", modelname="AMD EPYC"), metrics=self.new("host_metrics", memory_total=str(128 * 2**30), live=True))
+        return self.new("host", name_label=n, enabled=True, software_version=dict(product_brand="XCP-ng", product_version="8.3.0", product_version_text_short="8.3"), cpu_info=dict(cpu_count="32", modelname="AMD EPYC"), metrics=self.new("host_metrics", memory_total=str(128 * 2**30), live=True))
 
     def sr(self, n, type, hosts, content_type="user"):
         r = self.new("SR", name_label=n, type=type, content_type=content_type, physical_size=str(1000 * 2**30), physical_utilisation=str(400 * 2**30), shared=len(hosts) > 1)
@@ -107,6 +109,14 @@ class Pool:
         elif op[0] == "VIF":
             if name == "move":
                 self.db["VIF"][ref]["network"] = a[0]
+        elif name == "pool_migrate":
+            assert a[1] == {"live": "true"} and a[0] in self.h
+            v["resident_on"] = a[0]
+        elif name == "migrate_send":
+            assert a[1] is True and a[3:] == ({}, {}) and all(self.db["SR"][r] for r in a[2].values())
+            for d, r in a[2].items():
+                self.db["VDI"][d]["SR"] = r
+            v["resident_on"] = a[0]["host"]
         elif name == "clone":
             n = self.vm(a[0], is_a_template=True)
             self.log.append("VM.clone")
@@ -186,6 +196,11 @@ class Pool:
             return r
         if m in self.fails:
             raise Failure(self.fails[m])
+        if m == "VM.assert_can_boot_here":
+            return ""
+        if m == "host.migrate_receive":
+            assert self.db["network"][a[1]]["name_label"] == "Pool-wide ñ" and a[2] == {}
+            return {"host": a[0]}
         if m == "network.create":
             assert set(a[0]) == {"name_label", "name_description", "MTU", "other_config", "bridge", "managed", "tags"}
             self.log.append(m)

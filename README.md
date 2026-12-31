@@ -32,7 +32,7 @@ Virtual machines, networks, storage, migration and high availability, on your ow
 |:---|:---|
 | **Virtual machines** | Create, change, start and stop them, take snapshots and open their screen in the browser |
 | **Linux, ready to use** | A new VM with Ubuntu, Debian, Rocky, AlmaLinux, CentOS Stream, Fedora or openSUSE already installed, with its user, IP and disks |
-| **Migration** | Move a running VM between two ESXi hosts with a pause of seconds, and see the expected pause first |
+| **Migration** | Move a running VM between two ESXi hosts with a pause of seconds, and see the expected pause first. On the newer platforms, with their own live migration |
 | **High availability** | If an ESXi host fails, restart its VMs on another one of the cluster. You approve it, or it is automatic |
 | **Networks and storage** | Switches, bridges, VLANs, bonds, iSCSI, Fibre Channel, NFS and local disks. You see every step and command before it is applied |
 | **S3 buckets** | Use a bucket as NFS storage for ISO files, templates and backups |
@@ -114,17 +114,17 @@ The browser opens at `https://localhost:8701`. More in [Install](docs/install.md
 | Move a running VM | ✅ between ESXi hosts | Not from AllVisor |
 | High availability | ✅ | Use Proxmox's own |
 
-And on these, everything except the screen of the VMs, storage, migration and high availability, which are still to come:
+And on these, everything except the screen of the VMs and changing the storage, which are still to come:
 
-| | How it connects | Start, shut down, suspend, reset | Snapshots | Create and change VMs | Networks |
-|---|---|:---:|:---:|:---:|:---:|
-| vCenter | Its API. One connection shows all its hosts | ✅ | ✅ | ✅ | ✅ standard and distributed |
-| Hyper-V | WinRM over HTTPS | ✅ except in a failover cluster | ✅ | ✅ except in a failover cluster | ✅ |
-| XCP-ng and XenServer | Their API. One connection shows the whole pool | ✅ | ✅ | ✅ | ✅ |
-| KVM (libvirt) | SSH, with the panel's key | ✅ | ✅ with qcow2 disks | ✅ | ✅ |
-| Nutanix AHV | The v4 API of Prism Central | ✅ without suspend | ✅ | ✅ | ✅ |
-| oVirt, OLVM and Red Hat Virtualization | The API of the engine | ✅ | ✅ | ✅ | ✅ with a VLAN |
-| KubeVirt, OpenShift Virtualization and Harvester | The Kubernetes API, with a limited account | ✅ | ✅ if the storage can | ✅ | ✅ with Multus |
+| | How it connects | Start, shut down, suspend, reset | Snapshots | Create and change VMs | Networks | Move a running VM | High availability |
+|---|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| vCenter | Its API. One connection shows all its hosts | ✅ | ✅ | ✅ | ✅ standard and distributed | ✅ | ✅ of its cluster |
+| Hyper-V | WinRM over HTTPS | ✅ except in a failover cluster | ✅ | ✅ except in a failover cluster | ✅ | Not yet | Not yet |
+| XCP-ng and XenServer | Their API. One connection shows the whole pool | ✅ | ✅ | ✅ | ✅ | ✅ inside the pool | ✅ of its pool |
+| KVM (libvirt) | SSH, with the panel's key | ✅ | ✅ with qcow2 disks | ✅ | ✅ | ✅ between two servers | It has none |
+| Nutanix AHV | The v4 API of Prism Central | ✅ without suspend | ✅ | ✅ | ✅ | ✅ inside its cluster | Its cluster does it by itself |
+| oVirt, OLVM and Red Hat Virtualization | The API of the engine | ✅ | ✅ | ✅ | ✅ with a VLAN | ✅ inside its cluster | ✅ of the engine |
+| KubeVirt, OpenShift Virtualization and Harvester | The Kubernetes API, with a limited account | ✅ | ✅ if the storage can | ✅ | ✅ with Multus | ✅ if its volumes are shared | Its cluster does it by itself |
 
 A tick means that the function exists, not that it has been tested on real servers. Free editions of ESXi keep the limits set by their maker.
 
@@ -136,8 +136,8 @@ AllVisor is young. This is how far each part has been tested:
 |:---|:---|
 | **Used on real servers** | Reading a Proxmox VE 9. Preparing access to an ESXi host and reading it |
 | **Tested** | Accounts, passkeys and roles, PostgreSQL, OpenLDAP and the Docker image on x86-64. On Windows, starting the panel and signing in |
-| **Tested on the real thing, in a lab** | KVM and KubeVirt: reading, power, snapshots, and creating and changing VMs, with real ones. On KVM, networks too |
-| **Simulated servers only** | On ESXi and Proxmox, every change to VMs, networks and storage. Everything on vCenter, Hyper-V, XCP-ng, XenServer, Nutanix and oVirt. Migration, high availability, S3 buckets and what AI assistants ask for |
+| **Tested on the real thing, in a lab** | KVM and KubeVirt: reading, power, snapshots, and creating and changing VMs, with real ones. On KVM, also networks and moving a running VM between two servers |
+| **Simulated servers only** | On ESXi and Proxmox, every change to VMs, networks and storage. Everything on vCenter, Hyper-V, XCP-ng, XenServer, Nutanix and oVirt. Migration between ESXi hosts, high availability, S3 buckets and what AI assistants ask for |
 | **Not yet verified** | Active Directory, starting with the computer as a service, and managing servers from Windows |
 
 Nobody outside the project has audited it. The full list is in [What has been tested](docs/testing.md).

@@ -21,7 +21,7 @@ SECRETS = ("chap_password", "guest_password")
 _running = set()      # the ones this copy is applying
 CUTTING = {"vmk_edit", "vmk_delete", "portgroup_edit", "ds_remove", "iscsi_remove", "nic_edit", "switch_edit"}
 DAILY = {"vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "snap_create"}     # done by an operator, without repeating the second factor
-OPERATOR = DAILY | {"vm_power_off", "vm_reset"}
+OPERATOR = DAILY | {"vm_power_off", "vm_reset", "vm_migrate"}
 REREAD = {"switch_delete", "portgroup_delete", "ds_remove", "vm_create", "vm_install", "vm_delete", "net_delete"}     # these depend on which VMs exist, powered off ones included
 
 FROM_GATEWAY = {"vm_delete", "vm_unregister", "vm_edit", "disk_remove", "disk_add", "cd_set", "nic_remove", "nic_add", "nic_network", "snap_revert"}
@@ -139,6 +139,12 @@ def _view(r, password=False):
 def networks(cid: int, s=Depends(role("viewer"))):
     x, t = _connection(cid)
     return _attempt(lambda: platforms.networks(x, t))
+
+
+@router.get("/connections/{cid}/vm-places")
+def vm_places(cid: int, path: str, s=Depends(role("operator"))):
+    x, t = _connection(cid)
+    return _attempt(lambda: platforms.where(x, t, path))
 
 
 @router.get("/connections/{cid}/config")
@@ -343,7 +349,8 @@ def _execute(i, x, token, p, password, user, follow=None, mark=None, data=None):
     for v in password.values():
         text = text.replace(v, "••••")
     try:
-        jobs.refresh(x["id"])
+        for k in {x["id"], *(q["perform"]["server"] for q in p["steps"] if isinstance(q["perform"], dict) and "place" in q["perform"] and q["perform"].get("server"))}:       # and the one where a VM has gone
+            jobs.refresh(k)
     finally:
         def put(c):
             if not c.execute("UPDATE changes SET state=?, finish=?, output=?, doing='' WHERE id=? AND node=? AND state IN ('applying','uncertain')", (state, time.time(), text[-4000:], i, mark)).rowcount:

@@ -66,3 +66,7 @@ def lan(admin, cid, on, name="made", vlan=0, kept=None, busy=None, **more):
         assert text in refused(admin, cid, "net_delete", id=networks(admin, cid)[k]["id"])
     done(admin, cid, "net_delete", id=n["id"])
     assert n["name"] not in networks(admin, cid) and "no longer exists" in refused(admin, cid, "net_delete", id=n["id"])
+
+
+def places(admin, cid, path):
+    return admin(f"connections/{cid}/vm-places?path={path}")

@@ -11,11 +11,11 @@ from xml.sax.saxutils import escape
 from ..esxi_config import NotPossible
 from ..proxmox import NoAnswer
 from ..ssh import ConnectionFailure
-from . import lans, machines
+from . import lans, machines, places
 from .web import Line, Refused
 
 NAME, PORT, TRANSPORT, NODES = "vCenter", 443, "tls", True
-OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete", *machines.OPS, *lans.OPS)
+OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete", *machines.OPS, *lans.OPS, *places.OPS)
 LIVE, VLAN = {"nic_add", "nic_network", "disk_add", "disk_expand", "cd_set"}, False
 VM_NAME, VM_NAME_HELP = r"[^\x00-\x1f/\\%]{1,79}", "The name has between 1 and 79 characters, without / \\ or %."
 SYSTEMS = {"linux": "Linux", "winserver": "Windows Server 2016 or newer", "win10": "Windows 10", "other": "Another"}
@@ -533,6 +533,88 @@ def network_perform(conn, secret, o, limit):
                             left.append(d)
                     raise ConnectionFailure(f"{h}: {e}" + (f" It could not be removed again from {', '.join(left)}." if left else ""))
                 done.append((h, at))
+    return ""
+
+
+# ---------- moving it, and high availability ----------
+MOVES = ("powered_on", "powered_off")
+
+
+def moves(conn, secret, e, others):
+    with session(conn, secret) as s:
+        a = s.all({"HostSystem": ("name", "parent", "runtime.connectionState", "runtime.inMaintenanceMode", "datastore", "network"), "Datastore": ("name", "summary.accessible", "summary.freeSpace"), "Network": ("name",), "ComputeResource": ("resourcePool",)})
+        v = _find(s, e["path"], "runtime.host", "datastore", "network")
+    now, mine, nets, l = _v(v, "runtime.host"), set(_refs(v, "datastore")), _refs(v, "network"), []
+    parent = lambda k: _v(a.get(k, {}), "parent")
+    for k, x in sorted(((k, x) for k, x in a.items() if x["type"] == "HostSystem" and k != now), key=lambda y: _v(y[1], "name")):
+        h = dict(id=k, name=_v(x, "name"), why="", storages=None, _pool="" if parent(k) == parent(now) else _v(a.get(parent(k), {}), "resourcePool"))
+        l.append(h)
+        lacks = [_v(a.get(n, {}), "name", n) for n in nets if n not in _refs(x, "network")]
+        if _v(x, "runtime.connectionState") != "connected":
+            h["why"] = "The vCenter does not reach that host now."
+        elif _v(x, "runtime.inMaintenanceMode") == "true":
+            h["why"] = "That host is in maintenance."
+        elif lacks:
+            h["why"] = f"It does not have the network {', '.join(lacks)}."
+        elif parent(k) != parent(now) and not h["_pool"]:
+            h["why"] = "The vCenter does not say where that host is. The user may lack permission to see it."
+        elif mine - set(_refs(x, "datastore")):
+            h["storages"] = [dict(id=d, name=_v(a[d], "name"), free_space=_n(a[d], "summary.freeSpace")) for d in _refs(x, "datastore") if d in a and _v(a[d], "summary.accessible") == "true"]
+            if not h["storages"]:
+                h["why"] = "It has no datastore for its disks."
+    return dict(hosts=l, note="" if l else "This vCenter only has one host.")
+
+
+def move_order(conn, e, to, storage, way):
+    return "Move it" + (f", and take its disks to {storage['name']}" if storage else ""), dict(vm=e["path"], uid=e["uid"], state=e["state"], host=to["id"], pool=to["_pool"], ds=storage["id"] if storage else ""), f"RelocateVM_Task {e['path']}   (PowerCLI: Move-VM{' -Datastore …' if storage else ''} -Destination {to['name']})", ["The hosts need a network for vMotion."] if e["state"] == "powered_on" else []
+
+
+PRIORITY = [("high", "Start it on another host, among the first"), ("medium", "Start it on another host"), ("low", "Start it on another host, among the last"), ("disabled", "Leave it stopped")]
+
+
+def _cluster(s, e):
+    """-> (the cluster of the VM, its settings, the ones of this VM or None)"""
+    v = _find(s, e["path"], "runtime.host")
+    k, t = _up(s, _v(v, "runtime.host"), "HostSystem", ("ClusterComputeResource", "ComputeResource"))
+    if t != "ClusterComputeResource":
+        raise NotPossible("Its host is not in a cluster, and high availability is a function of clusters.")
+    c = (s.one("ClusterComputeResource", k, "configurationEx") or {}).get("configurationEx")
+    if c is None:
+        raise NotPossible("The user has no permission to see the settings of the cluster.")
+    return k, c, next((x for x in _each(c, "dasVmConfig") if _t(x, "key") == e["path"]), None)
+
+
+def ha(conn, secret, e):
+    with session(conn, secret) as s:
+        _, c, mine = _cluster(s, e)
+    usual = _t(c, "dasConfig.defaultVmSettings.restartPriority") or "medium"
+    p = _t(mine, "dasSettings.restartPriority") or _t(mine, "restartPriority")
+    on, words = _t(c, "dasConfig.enabled") == "true", dict(PRIORITY)
+    return dict(value=p or "clusterRestartPriority", choices=[("clusterRestartPriority", f"What the cluster says ({words.get(usual, usual).lower()})"), *PRIORITY], on=on, note="" if on else "vSphere HA is off in this cluster, so this has no effect yet. It is turned on in the vSphere Client.")
+
+
+def ha_order(e, value, h):
+    return "Save it in the cluster", dict(vm=e["path"], uid=e["uid"], priority=value), f"ReconfigureComputeResource_Task   (PowerCLI: Set-VM {e['name']} -HARestartPriority …)", []
+
+
+def _again(x, skip=()):
+    """The same, to send it back. The settings that there are here do not have types of their own."""
+    return "".join(f"<{_bare(y)}>{_again(y) if len(y) else escape(y.text or '')}</{_bare(y)}>" for y in _each(x) if _bare(y) not in skip)
+
+
+def place_perform(conn, secret, o, limit, others):
+    with session(conn, secret) as s:
+        v = _find(s, o["vm"], "config.instanceUuid")
+        if _v(v, "config.instanceUuid") != o["uid"]:
+            raise NotPossible("That VM is no longer the one it was. Press \"Refresh\".")
+        if o["place"] == "vm_ha":
+            k, _, mine = _cluster(s, dict(path=o["vm"]))
+            more = _again(next(iter(_each(mine, "dasSettings")), None), ("restartPriority",))
+            s.do(limit, "ReconfigureComputeResource_Task", _ref("ClusterComputeResource", k) + f'<spec xsi:type="ClusterConfigSpecEx"><dasVmConfigSpec><operation>{"add" if mine is None else "edit"}</operation><info>{_ref("VirtualMachine", o["vm"], "key")}<dasSettings><restartPriority>{o["priority"]}</restartPriority>{more}</dasSettings></info></dasVmConfigSpec></spec><modify>true</modify>')
+            return ""
+        if STATE.get(_t(v["runtime"], "powerState")) != o["state"]:
+            raise NotPossible("The VM was powered on or off in the meantime. Prepare the change again.")
+        s.do(limit, "RelocateVM_Task", _ref("VirtualMachine", o["vm"]) + "<spec>" + (_ref("Datastore", o["ds"], "datastore") if o["ds"] else "") + (_ref("ResourcePool", o["pool"], "pool") if o["pool"] else "") + _ref("HostSystem", o["host"], "host") + "</spec>")
     return ""
 
 

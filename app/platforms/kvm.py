@@ -1,17 +1,23 @@
 """KVM on any Linux with libvirt, with its own "virsh" command over SSH and the panel's key. Nothing is installed on the server."""
+import os
 import re
 import secrets
+import shutil
+import subprocess
+import tempfile
+import time
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from xml.sax.saxutils import escape, quoteattr
 
+from .. import ssh, system
 from ..esxi_config import NotPossible, q, session
 from ..proxmox import NoAnswer
 from ..ssh import ConnectionFailure
 from . import lans, machines
 
 NAME, PORT, TRANSPORT, NODES = "KVM (libvirt)", 22, "ssh", False
-OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete", *machines.OPS, *lans.OPS)
+OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete", *machines.OPS, *lans.OPS, "vm_migrate")
 LIVE, VLAN = {"nic_add", "nic_network", "disk_add", "disk_expand", "cd_set"}, False      # what is taken out needs the system inside to let go of it
 VM_NAME, VM_NAME_HELP = r"[A-Za-z0-9][A-Za-z0-9._+-]{0,62}", "The name has only letters, numbers and . _ + -, without spaces (up to 63)."
 SYSTEMS = machines.LINUX_WINDOWS
@@ -25,8 +31,9 @@ UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 
 def guide(key):
     return dict(intro="On the server, with the user the panel will use, run this so that it accepts the panel's key:",
-                command=f"mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo 'restrict {key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys",
+                command=f"mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo 'restrict,port-forwarding {key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys",
                 notes=["If the user is not root, it has to be in the libvirt group: sudo usermod -aG libvirt USER. On that server, being in that group is practically the same as being root.",
+                       "\"port-forwarding\" is only used to move VMs between two servers: their data goes through the panel, encrypted. Without it, everything else works.",
                        "It needs libvirt and its virsh command, which come with virt-manager, Cockpit and most guides for KVM."],
                 where="On the server, with the command for its key type: ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub (or ssh_host_ed25519_key.pub).", user="root", user_help="root, or a user in the libvirt group.")
 
@@ -514,6 +521,248 @@ def network_perform(conn, secret, o, limit):
             _ask(s, [f"net-destroy {n}", f"net-undefine {n}"])
             raise
     return ""
+
+
+# ---------- moving a VM to another server ----------
+MOVES = ("powered_on",)
+THROUGH, STRAIGHT = "panel", "direct"
+WAYS = [(THROUGH, "Through the panel, encrypted. No ports have to be opened"), (STRAIGHT, "Straight from one server to the other: faster, but without encryption")]
+NETWORKED = ("nfs", "nfs4", "ceph", "gfs2", "gfs", "gfs2/gfs", "ocfs2", "glusterfs", "gpfs", "lustre", "smb2", "cifs")
+
+
+def _seen(s, paths):
+    """-> {path: what tells a file of a shared storage apart, or None if it is not there}"""
+    if not paths:
+        return {}
+    o = s.sh("\n".join(f"stat -L -c '%i %s' {q(p)} 2>/dev/null && stat -L -f -c %T {q(p)} || echo -; echo @@" for p in paths), 60)[1]
+    return {p: None if t.strip() in ("-", "") else tuple(t.split()) for p, t in zip(paths, o.split("@@"))}
+
+
+def _moving(s, e):
+    """What has to be on the other side. -> (disks [target, path, bytes, format], other files it uses, networks)"""
+    x = _xml(_ask(s, [f"dumpxml {e['uid']}"])[0])
+    if x is None:
+        raise ConnectionFailure("The VM is no longer there. Nothing was done.")
+    if e["snapshots"]:
+        raise NotPossible("libvirt does not move VMs that have snapshots. Delete them first.")
+    if x.find("devices/hostdev") is not None:
+        raise NotPossible("It uses a device of this server directly, so it cannot be moved while it runs.")
+    size, disks, files = {d["key"]: d["bytes"] for d in e["disks"]}, [], []
+    for d in x.findall("devices/disk"):
+        src, target = d.find("source"), d.find("target").get("dev") if d.find("target") is not None else ""
+        if src is None or not _source(d):
+            continue
+        if d.get("device", "disk") != "disk" or d.find("readonly") is not None:
+            if src.get("file"):
+                files.append(src.get("file"))
+            continue
+        if d.get("type") == "network":       # it is reached the same way from everywhere
+            continue
+        if d.get("type") != "file":
+            raise NotPossible(f"Its disk {target} is a device or a volume of this server, and the panel only moves the ones that are files.")
+        b = d.find("backingStore")
+        disks.append(dict(target=target, path=src.get("file"), bytes=size.get(target, 0), format=d.find("driver").get("type", "raw") if d.find("driver") is not None else "raw", chained=b is not None and b.find("source") is not None))
+    return disks, files, sorted({(n.get("type"), _network(n)) for n in x.findall("devices/interface") if n.get("type") in ("network", "bridge") and _network(n)})
+
+
+def moves(conn, secret, e, others):
+    with session(conn) as s:
+        disks, files, nets = _moving(s, e)
+        here = _seen(s, [d["path"] for d in disks] + files)
+    hosts = []
+    for x, _ in others:
+        h = dict(id=str(x["id"]), name=x["name"], why="", storages=None, _conn=x["id"], _disks=disks)
+        hosts.append(h)
+        try:
+            with session(x) as s:
+                o = _ask(s, [f"domuuid {_v(e['name'])}", f"domname {e['uid']}", "net-list --name"])
+                bridges, there = s.sh(BRIDGES, 30)[1].split(), _seen(s, [d["path"] for d in disks] + files)
+                pools = [p for p in _pools(s) if p["type"] in FILES]
+        except (ConnectionFailure, NotPossible) as y:
+            h["why"] = str(y)
+            continue
+        on = [n.strip() for n in o[2].splitlines()]
+        lacks = [n for k, n in nets if n not in (on if k == "network" else bridges)]
+        same = lambda p: there[p] is not None and there[p] == here[p] and there[p][-1] in NETWORKED
+        if not o[0].startswith("error:") or not o[1].startswith("error:"):
+            h["why"] = "There is already a VM with that name or that identity there."
+        elif lacks:
+            h["why"] = f"It does not have the network {', '.join(lacks)}. Create it there with the same name."
+        elif any(not same(p) for p in files):
+            h["why"] = "The ISO in its CD is not seen from there. Eject it first."
+        elif not all(same(d["path"]) for d in disks):
+            if any(same(d["path"]) for d in disks):
+                h["why"] = "Some of its disks are seen from there and others are not. Put them all in the same place first."
+            elif any(d["chained"] for d in disks):
+                h["why"] = "Its disks are built on top of others, and those are not seen from there."
+            else:
+                h["storages"] = [dict(id=p["name"], name=p["name"], free_space=p["free_space"], _folder=p["folder"]) for p in pools]
+                if not pools:
+                    h["why"] = "It has no storage pool of files for its disks. Create one there first."
+    return dict(hosts=hosts, ways=WAYS, note="" if hosts else "Add another KVM server to the panel to be able to move VMs to it.")
+
+
+def move_order(conn, e, to, storage, way):
+    o = dict(server=to["_conn"], uid=e["uid"], name=e["name"], way=way, pool=storage["id"] if storage else "", disks=[{k: d[k] for k in ("target", "path", "bytes", "format")} for d in to["_disks"]] if storage else [])
+    w = []
+    if storage:
+        w.append(f"The disks it has now are not deleted: they stay on {conn['name']}, with no VM that uses them. Delete them when you have checked that everything works.")
+    w.append("All the data goes through this panel, so its network sets the speed." if way == THROUGH else "The memory and the disks travel without encryption, and the ports 49152 to 49215 have to be open between the two servers. Do it only on a network you trust.")
+    return "Move it" + (f", and copy its disks to {storage['id']}" if storage else ""), o, f"virsh migrate --live --persistent --undefinesource {'--copy-storage-all ' if storage else ''}{e['uid']} qemu+unix:///system?socket=…", w
+
+
+class _Road:
+    """Puts libvirt of one server within reach of the other, and if asked also the way for the data, through the panel. No server gets a key of the other."""
+    def __init__(self, a, b, conn, other, key, names):
+        if system.PLAIN_SSH:
+            raise NotPossible("Moving VMs between KVM servers needs the panel to run on Linux or macOS.")
+        self.a, self.b, self.runs, self.logs = a, b, [], []
+        self.here, self.at = tempfile.mkdtemp(prefix="mv-", dir=system.TMP), ""
+        try:
+            sock = b.sh("for x in /run/libvirt/libvirt-sock /var/run/libvirt/libvirt-sock /run/libvirt/virtqemud-sock; do [ -S $x ] && { echo $x; exit; }; done", 30)[1].strip()
+            if not sock:
+                raise ConnectionFailure(f"The socket of libvirt is not where it usually is on {other['address']}.")
+            d = "allvisor-" + secrets.token_hex(8)
+            base = next((p for p in ("/run", "/var/tmp") if all("YES" in s.sh(f"[ -w {p} ] && [ ! -e {p}/{d} ] && echo YES", 30)[1] for s in (a, b))), None)
+            if not base:
+                raise ConnectionFailure("There is no folder to work in on one of the servers.")
+            self.at = f"{base}/{d}"
+            for s, mode in ((a, 711), (b, 1733)):       # QEMU, which is another user, opens there what the data goes through
+                if s.sh(f"mkdir -m 700 {self.at} && chmod {mode} {self.at}", 30)[0]:
+                    raise ConnectionFailure(f"The folder {self.at} could not be created on {s.conn['address']}.")
+            self._run(other, key, [f"-L{self.here}/{n}:{sock if n == 'lib' else f'{self.at}/{n}'}" for n in names])
+            self._until(lambda: all(os.path.exists(f"{self.here}/{n}") for n in names))
+            self._run(conn, key, [f"-R{self.at}/{n}:{self.here}/{n}" for n in names])
+            self._until(lambda: "YES" in a.sh(" && ".join(f"[ -S {self.at}/{n} ]" for n in names) + " && echo YES", 30)[1])
+            if len(names) > 1:
+                a.sh("chmod 666 " + " ".join(f"{self.at}/{n}" for n in names if n != "lib"), 30)
+        except BaseException:
+            self.close()
+            raise
+
+    def _run(self, conn, key, ways):
+        log = open(f"{self.here}/log{len(self.runs)}", "w+b")
+        self.logs.append((conn, log))
+        self.runs.append(subprocess.Popen(["ssh", "-N", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=6", "-o", "ExitOnForwardFailure=yes", "-o", "ControlPath=none", "-o", "Compression=no", *(x for o in ssh.options(key) for x in ("-o", o)), *ways, ssh.target(conn)],
+                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log))
+
+    def _until(self, ready):
+        end = time.time() + 30
+        while not ready():
+            if self.runs[-1].poll() is not None or time.time() > end:
+                conn, log = self.logs[-1]
+                log.seek(0)
+                t = " ".join(log.read().decode(errors="replace").split())[-300:]
+                raise ConnectionFailure(f"{conn['address']} does not let the panel carry the data ({t or 'it does not answer'}). In ~/.ssh/authorized_keys, the line of the panel has to begin with \"restrict,port-forwarding\", and the SSH service must have AllowStreamLocalForwarding on.")
+            time.sleep(.2)
+
+    def close(self):
+        for p in self.runs:
+            p.terminate()
+        for p in self.runs:
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        for _, l in self.logs:
+            l.close()
+        if self.at:
+            for s in (self.a, self.b):
+                try:
+                    s.sh(f"rm -rf {self.at}", 30)
+                except ConnectionFailure:
+                    pass
+        shutil.rmtree(self.here, ignore_errors=True)
+
+
+def _free_name(s, pool, path):
+    """The name of the disk there. If it is taken, for example by what was left of an earlier move, another one."""
+    n = path.rpartition("/")[2]
+    a, dot, ext = n.rpartition(".") if "." in n[1:] else (n, "", "")
+    taken = {x for _, x, _ in _volumes(s, [dict(name=pool)])}
+    return next(x for i in range(1, 1000) if (x := n if i == 1 else f"{a}-{i}{dot}{ext}") not in taken)
+
+
+def place_perform(conn, secret, o, limit, others):
+    other = next((x for x, _ in others if x["id"] == o["server"]), None)
+    if not other:
+        raise NotPossible("The other server is no longer in the panel.")
+    u = o["uid"]
+    with ssh.agent(ssh.private_key()) as key, session(conn) as a, session(other) as b:
+        st, _ = _state(_ask(a, [f"domstate --reason {u}"])[0])
+        if st != "powered_on":
+            raise ConnectionFailure("The VM is no longer running. Nothing was done: prepare the change again.")
+        if not _ask(b, [f"domname {u}"])[0].startswith("error:"):
+            raise ConnectionFailure(f"The VM is already on {other['name']}. Nothing was done.")
+        made, args = [], []
+        try:
+            if o["disks"]:
+                _ask(b, [f"pool-refresh {_v(o['pool'])}"])
+                live, kept = (_xml(t) for t in _ask(a, [f"dumpxml {u} --migratable", f"dumpxml {u} --migratable --inactive"]))
+                if live is None or kept is None:
+                    raise ConnectionFailure("libvirt does not say how the VM is. Nothing was done.")
+                for d in o["disks"]:
+                    n = _free_name(b, o["pool"], d["path"])
+                    _run(b, f"vol-create-as {_v(o['pool'])} {_v(n)} {d['bytes']}b --format {_v(d['format'])}" + ("" if d["format"] == "qcow2" else " --allocation 0"), 600)
+                    made.append(n)
+                    path = _run(b, f"vol-path {_v(n)} --pool {_v(o['pool'])}").strip()
+                    for x in (live, kept):
+                        t = next((y.find("source") for y in x.findall("devices/disk") if y.find("target") is not None and y.find("target").get("dev") == d["target"]), None)
+                        if t is None or t.get("file") != d["path"]:
+                            raise ConnectionFailure("The disks of the VM have changed. Nothing was done: prepare the change again.")
+                        t.set("file", path)
+                args = [ET.tostring(x, encoding="unicode") for x in (live, kept)]
+            road = _Road(a, b, conn, other, key, ("lib", "mem", "disk") if o["way"] == THROUGH else ("lib",))
+            try:
+                return _move(a, b, o, conn, other, road.at, args, limit)
+            finally:
+                road.close()
+        except NoAnswer:
+            raise
+        except (ConnectionFailure, NotPossible) as e:
+            left = [n for n in made if _ask(b, [f"vol-delete {_v(n)} --pool {_v(o['pool'])}"])[0].startswith("error:")]
+            if left:
+                raise ConnectionFailure(f"{e} These copies of its disks could not be deleted from {other['name']}: {', '.join(left)}.")
+            raise
+
+
+def _move(a, b, o, conn, other, at, xmls, limit):
+    u = o["uid"]
+    to = f"unix://{at}/" if o["way"] == THROUGH else None
+    host = f"[{other['address']}]" if ":" in other["address"] else other["address"]
+    c = ["migrate", "--live", "--persistent", "--undefinesource", "--auto-converge", "--abort-on-error", "--migrateuri", _v(to + "mem" if to else f"tcp://{host}")]
+    if xmls:
+        c += ["--copy-storage-all", "--disks-uri", _v(to + "disk" if to else f"tcp://{host}"), "--xml", f"{at}/live.xml", "--persistent-xml", f"{at}/kept.xml"]
+        for n, x in zip(("live", "kept"), xmls):
+            if a.sh(f"umask 077; printf %s {q(x)} > {at}/{n}.xml", 60)[0]:
+                raise ConnectionFailure(f"There is no room in {at} on {conn['address']}.")
+    c += [u, _v(f"qemu+unix:///system?socket={at}/lib")]
+    lost = r = ""
+    try:
+        r = _ask(a, [" ".join(c)], limit)[0]
+    except ConnectionFailure as e:
+        lost = str(e)
+    # What says how it ended is where the VM is, not what the order answered
+    end, t0 = None, time.time()
+    while end is None and time.time() - t0 < 60:
+        try:
+            (sa, wa), (sb, wb) = (_state(_ask(s, [f"domstate --reason {u}"])[0]) for s in (a, b))
+            gone, never = (_ask(s, [f"domname {u}"])[0].startswith("error:") for s in (a, b))
+        except ConnectionFailure as e:
+            lost = str(e)
+            break
+        if gone and sb == "powered_on":
+            end = True
+        elif sa == "powered_on" and never:
+            end = False
+        else:
+            time.sleep(3)
+    if end:
+        return f"It is running on {other['name']}." + (f" Its old disks are still on {conn['name']}: {', '.join(d['path'] for d in o['disks'])}." if o["disks"] else "")
+    if end is False and not lost:
+        raise ConnectionFailure(f"It was not moved, and it keeps running on {conn['name']}. {_reason(r) if r else ''}".strip())
+    raise NoAnswer(f"It is not known where the VM was left. Look at it on {conn['name']} and on {other['name']} before powering it on in either. Nothing else was touched. ({lost or _reason(r)})")
 
 
 # ---------- changes ----------
