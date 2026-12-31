@@ -304,12 +304,12 @@ def second(admin, lab, cid):
 
 
 def test_move_to_another_server(admin, lab, cid, second):
-    a, b, n = cid, second["id"], lab["pool"][:6] + "move"
+    a, b, n = cid, second["id"], lab["pool"][:6] + "mv%41:ñ"       # it also names the sockets of the way
     there = lambda: second["sh"]("virsh -q list --name --all").split()
     disk = f"{lab['d']}/{n}.qcow2"
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", disk, "2G"], check=True)
     subprocess.run(["qemu-io", "-c", "write -P 7 1M 200M", disk], check=True, capture_output=True)
-    net = "<network><name>{0}</name><bridge name='{0}'/></network>".format(n)
+    net = f"<network><name>{n}</name><bridge name='{n[:8]}1'/></network>"
     open(lab["d"] + "/net.xml", "w").write(net)
     v("net-define", lab["d"] + "/net.xml")
     try:
@@ -323,7 +323,7 @@ def test_move_to_another_server(admin, lab, cid, second):
         pl.done(admin, a, "vm_power_on", path=p)
         h = lambda: next(x for x in pl.places(admin, a, p)["move"]["hosts"] if x["id"] == str(b))
         assert n in h()["why"] and "network" in h()["why"] and "does not have the network" in pl.refused(admin, a, "vm_migrate", path=p, to=str(b))
-        open(second["d"] + "/net.xml", "w").write(net.replace(f"bridge name='{n}'", f"bridge name='{n[:-1]}2'"))       # both see the same bridges here
+        open(second["d"] + "/net.xml", "w").write(net.replace(f"bridge name='{n[:8]}1'", f"bridge name='{n[:8]}2'"))       # both see the same bridges here
         second["sh"](f"virsh net-define {second['d']}/net.xml; virsh net-start {n}")
         assert "It has no storage pool" in h()["why"]
         second["sh"]("virsh pool-create-as images dir --target /var/lib/libvirt/images")
@@ -335,7 +335,7 @@ def test_move_to_another_server(admin, lab, cid, second):
         r = pl.change(admin, a, "vm_migrate", path=p, to=str(b), storage="images")
         assert r["state"] == "failed" and "keeps running on KVM 1" in r["output"], r["output"]
         second["sh"]("umount /usr/bin/qemu-system-x86_64")
-        assert v("domstate", n) == "running" and not there() and not second["sh"]("ls /var/lib/libvirt/images; ls -d /run/allvisor-* 2>/dev/null; true")
+        assert v("domstate", n) == "running" and not there() and not second["sh"]("ls /var/lib/libvirt/images; ls -d /run/libvirt/qemu/allvisor-* 2>/dev/null; true")
 
         # what carries the data is cut in the middle: it must not end up in both, or in none
         def cut():
@@ -354,7 +354,7 @@ def test_move_to_another_server(admin, lab, cid, second):
         there_now = pl.vm(admin, b, n)
         assert there_now["state"] == "powered_on" and there_now["ds"] == "images" and not [w for w in pl.server(admin, a)["inventory"]["vms"] if w["name"] == n]
         assert f"{n}-2.qcow2" in second["sh"](f"virsh dumpxml {n} --inactive") and os.path.exists(disk)
-        assert "read 209715200" in second["sh"](f"qemu-io -U -r -c 'read -P 7 1M 200M' /var/lib/libvirt/images/{n}-2.qcow2") and not second["sh"]("ls -d /run/allvisor-* 2>/dev/null; true")
+        assert "read 209715200" in second["sh"](f"qemu-io -U -r -c 'read -P 7 1M 200M' /var/lib/libvirt/images/{n}-2.qcow2") and not second["sh"]("ls -d /run/libvirt/qemu/allvisor-* 2>/dev/null; true")
         assert int(second["sh"](f"du -m /var/lib/libvirt/images/{n}-2.qcow2").split()[0]) < 400
 
         # and back, straight from one server to the other

@@ -8,6 +8,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
+from urllib.parse import quote
 from xml.sax.saxutils import escape, quoteattr
 
 from .. import ssh, system
@@ -24,7 +25,8 @@ SYSTEMS = machines.LINUX_WINDOWS
 SNAPSHOT_MEMORY = "always"
 SNAPSHOT_NAME, SNAPSHOT_HELP = r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", "The name starts with a letter or a number, and has only letters, numbers and . _ - (up to 80). The newest versions of libvirt do not take spaces."
 USER, USER_HELP = r"[A-Za-z_][A-Za-z0-9_.-]{0,31}", "The user has only letters, numbers, dots, hyphens and underscores."
-VIRSH = "LC_ALL=C virsh -q -c qemu:///system"
+# In English, but with UTF-8: with plain C, its tables turn any other letter into \xff
+VIRSH = "LANGUAGE= LC_ALL=C.UTF-8 virsh -q -c qemu:///system"
 STATE = {"running": "powered_on", "idle": "powered_on", "blocked": "powered_on", "no state": "powered_on", "paused": "suspended", "pmsuspended": "suspended", "shut off": "powered_off", "crashed": "powered_off"}
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 
@@ -612,8 +614,10 @@ def move_order(conn, e, to, storage, way):
 
 
 class _Road:
-    """Puts libvirt of one server within reach of the other, and if asked also the way for the data, through the panel. No server gets a key of the other."""
-    def __init__(self, a, b, conn, other, key, names):
+    """Puts libvirt of one server within reach of the other, and if asked also the way for the data, through the panel. No server gets a key of the other.
+
+    QEMU is confined on most systems (AppArmor, SELinux) and only opens sockets where libvirt keeps its own: in /run/libvirt/qemu, with the name of the VM and ".pid"."""
+    def __init__(self, a, b, conn, other, key, names, vm):
         if system.PLAIN_SSH:
             raise NotPossible("Moving VMs between KVM servers needs the panel to run on Linux or macOS.")
         self.a, self.b, self.runs, self.logs = a, b, [], []
@@ -622,20 +626,27 @@ class _Road:
             sock = b.sh("for x in /run/libvirt/libvirt-sock /var/run/libvirt/libvirt-sock /run/libvirt/virtqemud-sock; do [ -S $x ] && { echo $x; exit; }; done", 30)[1].strip()
             if not sock:
                 raise ConnectionFailure(f"The socket of libvirt is not where it usually is on {other['address']}.")
-            d = "allvisor-" + secrets.token_hex(8)
-            base = next((p for p in ("/run", "/var/tmp") if all("YES" in s.sh(f"[ -w {p} ] && [ ! -e {p}/{d} ] && echo YES", 30)[1] for s in (a, b))), None)
+            d = "allvisor-" + secrets.token_hex(4)
+            base = next((p for p in ("/run/libvirt/qemu", "/run", "/var/tmp") if all("YES" in s.sh(f"[ -w {p} ] && [ ! -e {p}/{d} ] && echo YES", 30)[1] for s in (a, b))), None)
             if not base:
                 raise ConnectionFailure("There is no folder to work in on one of the servers.")
-            self.at = f"{base}/{d}"
+            self.at, data = f"{base}/{d}", [n for n in names if n != "lib"]
+            self.ways = {n: f"{self.at}/{n}.d/{vm}.pid" for n in data}
+            if any(len(p.encode()) > 107 for p in self.ways.values()):       # the most a socket admits
+                self.at = ""
+                raise NotPossible("The name of the VM is too long to move it through the panel. Choose the direct way.")
             for s, mode in ((a, 711), (b, 1733)):       # QEMU, which is another user, opens there what the data goes through
-                if s.sh(f"mkdir -m 700 {self.at} && chmod {mode} {self.at}", 30)[0]:
+                c = [f"mkdir -m 700 {self.at}", f"chmod 711 {self.at}"]
+                for n in data:
+                    c += [f"mkdir -m 700 {self.at}/{n}.d", f"chmod {mode} {self.at}/{n}.d"] + ([f"ln -s {q(self.ways[n])} {self.at}/{n}"] if s is b else [])
+                if s.sh(" && ".join(c), 30)[0]:
                     raise ConnectionFailure(f"The folder {self.at} could not be created on {s.conn['address']}.")
             self._run(other, key, [f"-L{self.here}/{n}:{sock if n == 'lib' else f'{self.at}/{n}'}" for n in names])
             self._until(lambda: all(os.path.exists(f"{self.here}/{n}") for n in names))
             self._run(conn, key, [f"-R{self.at}/{n}:{self.here}/{n}" for n in names])
             self._until(lambda: "YES" in a.sh(" && ".join(f"[ -S {self.at}/{n} ]" for n in names) + " && echo YES", 30)[1])
-            if len(names) > 1:
-                a.sh("chmod 666 " + " ".join(f"{self.at}/{n}" for n in names if n != "lib"), 30)
+            if data and a.sh(" && ".join(f"chmod 666 {self.at}/{n} && mv {self.at}/{n} {q(self.ways[n])}" for n in data), 30)[0]:
+                raise ConnectionFailure(f"The way for the data could not be prepared on {conn['address']}.")
         except BaseException:
             self.close()
             raise
@@ -713,9 +724,9 @@ def place_perform(conn, secret, o, limit, others):
                             raise ConnectionFailure("The disks of the VM have changed. Nothing was done: prepare the change again.")
                         t.set("file", path)
                 args = [ET.tostring(x, encoding="unicode") for x in (live, kept)]
-            road = _Road(a, b, conn, other, key, ("lib", "mem", "disk") if o["way"] == THROUGH else ("lib",))
+            road = _Road(a, b, conn, other, key, ("lib", "mem", "disk") if o["way"] == THROUGH else ("lib",), o["name"])
             try:
-                return _move(a, b, o, conn, other, road.at, args, limit)
+                return _move(a, b, o, conn, other, road, args, limit)
             finally:
                 road.close()
         except NoAnswer:
@@ -727,13 +738,13 @@ def place_perform(conn, secret, o, limit, others):
             raise
 
 
-def _move(a, b, o, conn, other, at, xmls, limit):
-    u = o["uid"]
-    to = f"unix://{at}/" if o["way"] == THROUGH else None
+def _move(a, b, o, conn, other, road, xmls, limit):
+    u, at = o["uid"], road.at
+    to = {n: "unix://" + quote(p) for n, p in road.ways.items()}
     host = f"[{other['address']}]" if ":" in other["address"] else other["address"]
-    c = ["migrate", "--live", "--persistent", "--undefinesource", "--auto-converge", "--abort-on-error", "--migrateuri", _v(to + "mem" if to else f"tcp://{host}")]
+    c = ["migrate", "--live", "--persistent", "--undefinesource", "--auto-converge", "--abort-on-error", "--migrateuri", _v(to["mem"] if to else f"tcp://{host}")]
     if xmls:
-        c += ["--copy-storage-all", "--disks-uri", _v(to + "disk" if to else f"tcp://{host}"), "--xml", f"{at}/live.xml", "--persistent-xml", f"{at}/kept.xml"]
+        c += ["--copy-storage-all", "--disks-uri", _v(to["disk"] if to else f"tcp://{host}"), "--xml", f"{at}/live.xml", "--persistent-xml", f"{at}/kept.xml"]
         for n, x in zip(("live", "kept"), xmls):
             if a.sh(f"umask 077; printf %s {q(x)} > {at}/{n}.xml", 60)[0]:
                 raise ConnectionFailure(f"There is no room in {at} on {conn['address']}.")
