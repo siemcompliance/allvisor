@@ -9,11 +9,16 @@ import time
 from contextlib import contextmanager
 
 from ..esxi_config import NotPossible
+from ..proxmox import NoAnswer
 from ..ssh import ConnectionFailure
+from . import lans, machines
 from .web import Line, Refused, follow
 
 NAME, PORT, TRANSPORT, NODES = "oVirt or OLVM", 443, "tls", True
-OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete")
+OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete", *machines.OPS, *lans.OPS)
+LIVE, VLAN = {"nic_add", "nic_network", "disk_add", "disk_expand", "cd_set"}, False
+VM_NAME, VM_NAME_HELP = r"[A-Za-z0-9_.-]{1,79}", "The name has only letters, numbers and . _ - (up to 79)."
+SYSTEMS = machines.LINUX_WINDOWS
 SNAPSHOT_MEMORY, SNAPSHOT_DESCRIPTION = "choice", False
 SNAPSHOT_NAME, SNAPSHOT_HELP = r"[^\x00-\x1f]{1,80}", "The name has between 1 and 80 characters."
 USER, USER_HELP = r"[^\s\x00-\x1f:][^\x00-\x1f:]{0,199}", "Enter the user with its domain, for example admin@internal."
@@ -24,7 +29,7 @@ SHUTDOWN = 300      # seconds for the system inside to shut down
 
 def guide(key):
     return dict(intro="Nothing has to be installed. Give the address of the engine, not the one of a host. One connection shows all its hosts. It also works with Red Hat Virtualization.", command="",
-                notes=["The user is written with its domain: admin@internal, or admin@ovirt@internalsso if the engine signs in with Keycloak.", "To power VMs and take snapshots, the role UserVmManager on them is enough. To see the hosts and the storage, the user also needs a role of administrator, which can be the read-only one.",
+                notes=["The user is written with its domain: admin@internal, or admin@ovirt@internalsso if the engine signs in with Keycloak.", "To power VMs and take snapshots, the role UserVmManager on them is enough; to create them, PowerUserRole and DiskCreator. To see the hosts and the storage, the user also needs a role of administrator, which can be the read-only one.",
                        "The password is stored encrypted on this computer."],
                 where="On the engine itself, run: openssl x509 -in /etc/pki/ovirt-engine/certs/apache.cer -noout -fingerprint -sha256", user="admin@internal", user_help="")
 
@@ -147,11 +152,14 @@ def read(conn, secret, path):
     disks, nics = [], []
     for a in sorted(_in(v, "disk_attachments", "disk_attachment"), key=lambda a: not _yes(a.get("bootable"))):
         d = _disk(a)
-        disks.append(dict(key=a.get("interface", ""), file=f"{d.get('alias') or d.get('name') or d.get('id', '?')} ({', '.join(place.get(x.get('id'), '?') for x in _in(d, 'storage_domains', 'storage_domain')) or d.get('storage_type', '?')})", path=d.get("id", ""), bytes=_n(d.get("provisioned_size")), rdm=d.get("storage_type") == "lun", cd=False, set=True))
+        disks.append(dict(key=a.get("interface", ""), _shareable=_yes(d.get("shareable")), file=f"{d.get('alias') or d.get('name') or d.get('id', '?')} ({', '.join(place.get(x.get('id'), '?') for x in _in(d, 'storage_domains', 'storage_domain')) or d.get('storage_type', '?')})", path=d.get("id", ""), bytes=_n(d.get("provisioned_size")), rdm=d.get("storage_type") == "lun", cd=False, set=True))
+    for k, x in enumerate(disks):       # it does not number them
+        if [y["key"] for y in disks].count(x["key"]) > 1:
+            x["key"] += f" {k}"
     for n in _in(v, "nics", "nic"):
         p = profiles.get((n.get("vnic_profile") or {}).get("id")) or {}
         w = net.get((p.get("network") or {}).get("id")) or {}
-        nics.append(dict(key=n.get("name", ""), network=w.get("name") or p.get("name", ""), vlan=_n((w.get("vlan") or {}).get("id")), model=n.get("interface", ""), mac=(n.get("mac") or {}).get("address", "")))
+        nics.append(dict(key=n.get("name", ""), _id=n.get("id"), network=w.get("name") or p.get("name", ""), vlan=_n((w.get("vlan") or {}).get("id")), model=n.get("interface", ""), mac=(n.get("mac") or {}).get("address", "")))
     cds, on, states = _in(v, "cdroms", "cdrom"), v.get("status"), {x.get("snapshot_status") for x in snaps}
     good, l = [x for x in snaps if x.get("snapshot_type") == "regular"], []
     for k, x in enumerate(good):       # one after another: in oVirt they do not branch
@@ -161,15 +169,238 @@ def read(conn, secret, path):
                 so=" ".join(filter(None, (guest.get("distribution"), (guest.get("version") or {}).get("full_version")))) or (v.get("os") or {}).get("type", ""), firmware="efi" if (v.get("bios") or {}).get("type") in ("q35_ovmf", "q35_secure_boot") else "bios",
                 tools=bool(guest), ip=sorted({i["address"] for d in devices for i in _in(d, "ips", "ip") if i.get("address") and not i["address"].startswith("fe80")}), disks=disks, nics=nics, cd=dict(key=cds[0].get("id", ""), iso=(cds[0].get("file") or {}).get("id", "")) if cds else None, snapshots=l,
                 locked="one of its snapshots is being worked on" if "locked" in states else "its disks are being worked on" if on == "image_locked" else "a snapshot is being previewed" if "in_preview" in states else "", pending=_yes(v.get("next_run_configuration_exists")),
-                _engine=v.get("origin") in ("hosted_engine", "managed_hosted_engine"), _ha=_yes((v.get("high_availability") or {}).get("enabled")), _raw=on)
+                _engine=v.get("origin") in ("hosted_engine", "managed_hosted_engine"), _ha=_yes((v.get("high_availability") or {}).get("enabled")), _raw=on, _place=(v.get("cluster") or {}).get("id"), _protected=_yes(v.get("delete_protected")), _shareable=any(x["_shareable"] for x in disks),
+                _topology=[_n(((v.get("cpu") or {}).get("topology") or {}).get(k) or 1) for k in ("cores", "threads")], _memory=[_n((v.get("memory_policy") or {}).get(k)) for k in ("guaranteed", "max")])
 
 
-def order(e, op, d):
+# ---------- creating and changing VMs ----------
+GUEST = {"linux": "other_linux", "win11": "windows_11", "win10": "windows_10x64", "other": "other"}
+
+
+def options(conn, secret, node=""):
+    """node: a cluster, or one of its hosts."""
+    with session(conn, secret) as s:
+        clusters, hosts, profiles, nets = {c["id"]: c for c in s.list("/clusters", "cluster")}, s.list("/hosts", "host"), s.list("/vnicprofiles", "vnic_profile"), {n["id"]: n for n in s.list("/networks", "network")}
+        of = lambda x, kind: (x.get(kind) or {}).get("id")
+        k = node if node in clusters else next((k for k, c in clusters.items() if c["name"] == node), None) or next((of(h, "cluster") for h in hosts if h["name"] == node and of(h, "cluster") in clusters), None) or next(iter(sorted((k for k in clusters if any(of(h, "cluster") == k and h.get("status") == "up" for h in hosts)), key=lambda k: clusters[k]["name"])), None)
+        if not k:
+            raise NotPossible("There is no cluster with a host up, or this user does not see them.")
+        dc = of(clusters[k], "data_center")
+        if not dc:
+            raise NotPossible("That cluster is not in any data center.")
+        stores, isos = [], []
+        for d in s.list(f"/datacenters/{dc}/storagedomains", "storage_domain"):
+            if d.get("status") != "active":
+                continue
+            if d.get("type") == "data":
+                stores.append(dict(name=d["name"], id=d["id"], type=(d.get("storage") or {}).get("type", ""), block=(d.get("storage") or {}).get("type") in ("iscsi", "fcp"), free_space=_n(d.get("available")), total=_n(d.get("available")) + _n(d.get("used"))))
+                isos += [dict(id=x["id"], name=x.get("alias") or x.get("name") or x["id"]) for x in s.list(f"/storagedomains/{d['id']}/disks", "disk") if x.get("content_type") == "iso"]
+            elif d.get("type") == "iso":
+                isos += [dict(id=x["id"], name=x.get("name") or x["id"]) for x in s.list(f"/storagedomains/{d['id']}/files", "file") if str(x.get("name") or x["id"]).lower().endswith(".iso")]
+    mine = [p for p in profiles if of(nets.get(of(p, "network")) or {}, "data_center") == dc and (p.get("pass_through") or {}).get("mode", "disabled") == "disabled"]
+    name = lambda p: nets[of(p, "network")]["name"] + ("" if [of(x, "network") for x in mine].count(of(p, "network")) == 1 else f" / {p['name']}")
+    up = [h for h in hosts if of(h, "cluster") == k]
+    return dict(nodes=sorted(c["name"] for c in clusters.values()), node=clusters[k]["name"], node_label="Cluster", cluster=k, networks=sorted((dict(name=name(p), id=p["id"]) for p in mine), key=lambda x: x["name"]), storages=stores, isos=sorted(isos, key=lambda x: x["name"]),
+                threads=max((_cpus(h)[0] for h in up), default=0), ram_mb=max((_n(h.get("memory")) for h in up), default=0) // 2**20)
+
+
+def _new_disk(d, name, bus, boot=False):
+    a = d["storage"]
+    return dict(bootable=boot, active=True, interface=bus, disk=dict(alias=name, name=name, provisioned_size=d["disk_gb"] * 2**30, format="cow" if a["block"] else "raw", sparse=True, storage_domains=dict(storage_domain=[dict(id=a["id"])])))
+
+
+def _configure(e, op, d, o):
+    if op == "vm_create":
+        win = d["so"].startswith("win")
+        v = dict(name=d["name"], cluster=dict(id=o["cluster"]), template=dict(name="Blank"), type="server", cpu=dict(topology=dict(sockets=d["cpus"], cores=1, threads=1)), memory=d["ram_mb"] * 2**20, memory_policy=dict(guaranteed=d["ram_mb"] * 2**20, max=d["ram_mb"] * 2**20),
+                 os=dict(type=GUEST[d["so"]], boot=dict(devices=dict(device=["hd", "cdrom"]))), bios=dict(type="q35_ovmf" if d["efi"] else "q35_sea_bios"), **(dict(tpm_enabled=True) if d["so"] == "win11" else {}))
+        return f"Create it on {d['node']}, with a {d['disk_gb']} GB disk on {d['storage']['name']}", dict(do="create", data=v, disk=_new_disk(d, d["name"] + "_Disk1", "sata" if win else "virtio_scsi", True), nic=dict(name="nic1", interface="e1000e" if win else "virtio", vnic_profile=dict(id=d["network"]["id"])) if d["network"] else None, iso=d["iso"]["id"] if d["iso"] else ""), f"POST {ROOT}/vms"
+    at, k = f"{ROOT}/vms/{e['path']}", d.get("nic") or d.get("disk") or {}
+    if op == "vm_edit":
+        x = dict(name=d["name"]) if "name" in d else {}
+        if "cpus" in d:
+            x["cpu"] = dict(topology=dict(sockets=d["cpus"] // e["cores_per_socket"], cores=e["_topology"][0], threads=e["_topology"][1]) if d["cpus"] % e["cores_per_socket"] == 0 else dict(sockets=d["cpus"], cores=1, threads=1))
+        if "ram_mb" in d:
+            b = d["ram_mb"] * 2**20
+            x |= dict(memory=b, memory_policy=dict(guaranteed=min(e["_memory"][0] or b, b), max=max(e["_memory"][1], b)))
+        return "Save the configuration", dict(do="put", at="", data=x), f"PUT {at}"
+    if op == "nic_add":
+        n = next(f"nic{i}" for i in range(1, 99) if f"nic{i}" not in [x["key"] for x in e["nics"]])
+        return f"Add it, on {d['network']['name']}", dict(do="post", at="/nics", data=dict(name=n, interface=e["nics"][0]["model"] or "virtio" if e["nics"] else "virtio", vnic_profile=dict(id=d["network"]["id"]))), f"POST {at}/nics"
+    if op == "nic_network":
+        return f"Move {k['key']} to {d['network']['name']}", dict(do="put", at=f"/nics/{k['_id']}", data=dict(vnic_profile=dict(id=d["network"]["id"]))), f"PUT {at}/nics/{k['_id']}"
+    if op == "nic_remove":
+        return f"Remove {k['key']}" + (f", which is on {k['network']}" if k["network"] else ""), dict(do="remove", at=f"/nics/{k['_id']}"), f"DELETE {at}/nics/{k['_id']}"
+    if op == "disk_add":
+        bus = "sata" if e["disks"] and all(x["key"].startswith("sata") for x in e["disks"]) else "virtio_scsi"
+        if bus == "sata" and e["state"] == "powered_on":
+            raise NotPossible("The disks of this VM are SATA, and those can only be added with the VM powered off.")
+        return f"Create it, {d['disk_gb']} GB, on {d['storage']['name']}", dict(do="post", at="/diskattachments", data=_new_disk(d, f"{e['name']}_Disk{len(e['disks']) + 1}", bus)), f"POST {at}/diskattachments"
+    if op == "disk_expand":
+        return f"Expand {k['file']}", dict(do="put", at=f"/diskattachments/{k['path']}", data=dict(disk=dict(provisioned_size=d["disk_gb"] * 2**30)), grown=[k["path"], d["disk_gb"] * 2**30]), f"PUT {at}/diskattachments/{k['path']}"
+    if op == "disk_remove":
+        return f"Disconnect {k['file']}", dict(do="remove", at=f"/diskattachments/{k['path']}"), f"DELETE {at}/diskattachments/{k['path']}"
+    if op == "cd_set":
+        return f"Connect {d['iso']['name']}" if d["iso"] else "Leave the CD empty", dict(do="cd", iso=d["iso"]["id"] if d["iso"] else ""), f"PUT {at}/cdroms/…"
+    if e["_protected"]:
+        raise NotPossible("The VM is protected against deletion in the engine. Remove the protection there if you really want to delete it.")
+    if e["_shareable"]:
+        raise NotPossible("The VM has a disk that can be shared with others. Remove that disk from it first.")
+    return "Delete the VM, its snapshots and its disks", dict(do="delete"), f"DELETE {at}"
+
+
+def _quiet(s, at, limit):
+    """Until the engine has finished with the VM and its disks."""
+    def look():
+        v = s.get(at + "?follow=disk_attachments.disk")
+        l = [_disk(a).get("status") for a in _in(v, "disk_attachments", "disk_attachment")]
+        return "One of its disks is not well. The events of the engine say why." if "illegal" in l else "" if v.get("status") != "image_locked" and "locked" not in l else None
+    r = follow(look, limit, "The engine has not finished in time. It goes on with it.")
+    if r:
+        raise ConnectionFailure(r)
+
+
+def _delete(s, at, limit):
+    s.order("DELETE", at)
+
+    def gone():
+        try:
+            s.get(at)
+        except Refused as e:
+            if e.status == 404:
+                return True
+            raise
+    follow(gone, limit, "Deleting it has not finished in time. The engine goes on with it.")
+
+
+def _insert(s, at, iso, running=False):
+    for c in s.list(at + "/cdroms", "cdrom")[:1]:
+        for now in ("?current=true", "") if running else ("",):       # what it has now, and what it will have the next time it starts
+            s.order("PUT", f"{at}/cdroms/{c['id']}{now}", dict(file=dict(id=iso)))
+        return
+    raise NotPossible("The VM has no CD drive.")
+
+
+def _change(s, o, limit):
+    if o["do"] == "create":
+        at = "/vms/" + s.order("POST", "/vms", o["data"])["id"]
+        try:
+            _quiet(s, at, limit)
+            if o["nic"]:
+                s.order("POST", at + "/nics", o["nic"])
+            if o["iso"]:
+                _insert(s, at, o["iso"])
+            s.order("POST", at + "/diskattachments", o["disk"])
+            _quiet(s, at, limit)
+        except NoAnswer:
+            raise
+        except (ConnectionFailure, NotPossible) as e:       # nothing is left halfway
+            try:
+                _quiet(s, at, 60)
+                _delete(s, at, 300)
+            except ConnectionFailure as x:
+                raise ConnectionFailure(f"{e} The VM that had been created could not be removed: {x}")
+            raise ConnectionFailure(str(e))
+        return ""
+    at = f"/vms/{o['vm']}"
+    if STATE.get(_find(s, o["vm"]).get("status")) != o["state"]:
+        raise NotPossible("The VM was powered on or off in the meantime. Nothing was done: prepare the change again.")
+    if o["do"] == "delete":
+        _delete(s, at, limit)
+        return ""
+    if o["do"] == "cd":
+        _insert(s, at, o["iso"], o["state"] == "powered_on")
+        return ""
+    s.order({"put": "PUT", "post": "POST", "remove": "DELETE"}[o["do"]], at + o["at"], o.get("data"))
+    _quiet(s, at, limit)
+    if o.get("grown") and _n(s.get(f"/disks/{o['grown'][0]}").get("provisioned_size")) < o["grown"][1]:
+        raise ConnectionFailure("The disk was not expanded. The events of the engine say why.")
+    return ""
+
+
+# ---------- networks ----------
+def _attached(s, hosts):
+    """-> {network: {host: NIC}}"""
+    r = {}
+    for h in hosts:
+        for x in s.list(f"/hosts/{h['id']}/networkattachments", "network_attachment"):
+            r.setdefault((x.get("network") or {}).get("id"), {})[h["id"]] = (x.get("host_nic") or {}).get("id")
+    return r
+
+
+def networks(conn, secret):
+    with session(conn, secret) as s:
+        nets, hosts, clusters = s.list("/networks", "network"), s.list("/hosts", "host"), {c["id"]: c for c in s.list("/clusters", "cluster")}
+        up = [h for h in hosts if h.get("status") == "up"]
+        at = _attached(s, up)
+        own = {}
+        for k in clusters:
+            for n in s.list(f"/clusters/{k}/networks", "network"):
+                own.setdefault(n["id"], set()).update(u for u in _in(n, "usages", "usage") if u not in ("vm", "default_route"))
+    name = {h["id"]: h["name"] for h in hosts}
+    dc = lambda n: (n.get("data_center") or {}).get("id")
+    sizes = [n["name"] for n in nets]
+    on = [dict(id=n["id"], name=f"The same NICs as {n['name']}" + (f" ({n['id'][:8]})" if sizes.count(n["name"]) > 1 else ""), vlan=True, least=1, _dc=dc(n), _hosts=at[n["id"]], _names=sorted(name[h] for h in at[n["id"]]), _clusters=sorted({(h.get("cluster") or {}).get("id") for h in up if h["id"] in at[n["id"]]} - {None})) for n in nets if at.get(n["id"]) and dc(n)]
+    return dict(on=on, networks=[dict(id=n["id"], name=n["name"], vlan=_n((n.get("vlan") or {}).get("id")), on=", ".join(sorted(name[h] for h in at.get(n["id"], {}))) or "No host has it", keep="the engine uses it itself (" + ", ".join(sorted(own[n["id"]])) + ")" if own.get(n["id"]) else "it comes from an external provider" if n.get("external_provider") else "", _hosts=sorted(at.get(n["id"], {}))) for n in nets],
+                name=(r"[A-Za-z0-9_-]{1,15}", "The name has only letters, numbers, _ and - (up to 15)."), note="" if on else "None of the hosts that are up has a network to go next to, or this user does not see them.")
+
+
+def network_order(op, d):
+    if op == "net_delete":
+        n = d["network"]
+        return ("Take it out of its hosts and delete it" if n["_hosts"] else "Delete it"), dict(uid=n["id"], hosts=n["_hosts"]), f"DELETE {ROOT}/networks/{n['id']}", []
+    x = d["on"]
+    return f"Create it with the VLAN {d['vlan']}, and put it on {', '.join(x['_names'])}, on {x['name'][0].lower()}{x['name'][1:]}", dict(name=d["name"], vlan=d["vlan"], dc=x["_dc"], clusters=x["_clusters"], hosts=x["_hosts"]), f"POST {ROOT}/networks ; POST {ROOT}/hosts/…/setupnetworks", ["The hosts that are not up now do not get it. Add it to them from the engine when they come back."]
+
+
+def _setup(s, h, **k):
+    """If the host cannot be reached afterwards, it goes back by itself."""
+    s.order("POST", f"/hosts/{h}/setupnetworks", dict(k, check_connectivity=True, connectivity_timeout=60))
+    s.order("POST", f"/hosts/{h}/commitnetconfig", {})
+
+
+def _take_out(s, uid, hosts):
+    for h in hosts:
+        a = [dict(id=x["id"]) for x in s.list(f"/hosts/{h}/networkattachments", "network_attachment") if (x.get("network") or {}).get("id") == uid]
+        if a:
+            _setup(s, h, removed_network_attachments=dict(network_attachment=a))
+    s.order("DELETE", f"/networks/{uid}")
+
+
+def network_perform(conn, secret, o, limit):
+    with session(conn, secret) as s:
+        if o["lan"] == "net_delete":
+            _take_out(s, o["uid"], o["hosts"])
+            return ""
+        i, done = s.order("POST", "/networks", dict(name=o["name"], data_center=dict(id=o["dc"]), vlan=dict(id=o["vlan"]), usages=dict(usage=["vm"])))["id"], []
+        try:
+            for k in o["clusters"]:
+                s.order("POST", f"/clusters/{k}/networks", dict(id=i, required=False))
+            for h, nic in o["hosts"].items():
+                done.append(h)
+                _setup(s, h, modified_network_attachments=dict(network_attachment=[dict(network=dict(id=i), host_nic=dict(id=nic))]))
+        except NoAnswer:
+            raise
+        except ConnectionFailure as e:       # nothing is left halfway
+            try:
+                _take_out(s, i, done)
+            except ConnectionFailure as x:
+                raise ConnectionFailure(f"{e} The network that had been created could not be removed: {x}")
+            raise
+    return ""
+
+
+def order(e, op, d, o=None):
+    if op == "vm_create":
+        return _configure(None, op, d, o)
     s = d.get("snapshot") or {}
     if e["_engine"]:
         raise NotPossible("This VM is the engine itself. Powering it off from here would leave you without it: use hosted-engine on one of its hosts.")
     if e["locked"] and op != "vm_power_off":
         raise NotPossible(f"The engine is doing something else with this VM ({e['locked']}). Wait for it to finish.")
+    if op in machines.OPS:
+        text, x, show = _configure(e, op, d, o)
+        return text, dict(x, vm=e["path"], state=e["state"]), show
     if op == "snap_revert" and e["state"] != "powered_off":
         raise NotPossible("oVirt only goes back to a snapshot with the VM powered off. Shut it down first.")
     text = {"vm_power_on": "Resume it, with the memory it kept" if e["state"] == "suspended" else "Start it", "vm_shutdown": "Ask the system to shut down, and wait up to 5 minutes", "vm_reboot": "Ask the system to restart", "vm_suspend": "Save its memory to the storage and stop it", "vm_power_off": "Cut its power", "vm_reset": "Reset it",
@@ -184,6 +415,12 @@ def order(e, op, d):
 
 
 def remarks(e, op, d):
+    if op == "vm_create":
+        if d["so"].startswith("win"):
+            yield "The disk and the network use models that Windows already knows. With the VirtIO drivers installed they would be faster."
+        return
+    if op == "disk_remove":
+        yield f"The data is not deleted: the disk stays in the engine as {d['disk']['file']}."
     if op == "vm_suspend":
         yield "It stops serving until you resume it. Its memory is saved to the storage, which needs that much free space."
     if op == "snap_create" and d["memory"]:
@@ -201,6 +438,8 @@ def remarks(e, op, d):
 
 def perform(conn, secret, o, limit):
     with session(conn, secret) as s:
+        if o["do"] == "create" or "state" in o:
+            return _change(s, o, limit)
         at = f"/vms/{o['vm']}"
         was = _find(s, o["vm"])["status"]
         status = lambda: s.get(at).get("status")

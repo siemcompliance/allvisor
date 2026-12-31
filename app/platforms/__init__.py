@@ -16,6 +16,9 @@ read(conn, secret, path)           a VM, now
 order(e, op, d)         -> (what is going to be done in a few words, order for perform, equivalent command)
 perform(conn, secret, order, limit)  does it and returns when it has finished
 remarks(e, op)          warnings of its own for an operation
+
+The ones that also create and change VMs have what machines.py says, and the ones that
+create networks what lans.py says.
 """
 import json
 import re
@@ -25,7 +28,7 @@ from ..db import database, secret_value
 from ..esxi_config import NotPossible, _p, _plan
 from ..proxmox import NoAnswer
 from ..ssh import ConnectionFailure
-from . import hyperv, kubevirt, kvm, nutanix, ovirt, vcenter, xen
+from . import hyperv, kubevirt, kvm, lans, machines, nutanix, ovirt, vcenter, xen
 
 ALL = {"vcenter": vcenter, "hyperv": hyperv, "xen": xen, "kvm": kvm, "nutanix": nutanix, "ovirt": ovirt, "kubevirt": kubevirt}
 OLD = {"esxi": "ESXi", "proxmox": "Proxmox VE"}
@@ -55,7 +58,21 @@ def not_yet(conn, what):
 def about(type):
     """What the browser has to know of a server's platform. ops: None if it can do everything."""
     m = ALL.get(type)
-    return dict(platform=name(type), ops=list(m.OPS) if m else None, nodes=type == "proxmox" or bool(m and m.NODES), snapshot_memory=m.SNAPSHOT_MEMORY if m else "choice", snapshot_description=getattr(m, "SNAPSHOT_DESCRIPTION", True), credential=getattr(m, "SECRET", "password"), has_password=bool(m and m.TRANSPORT == "tls"))
+    return dict(platform=name(type), ops=list(m.OPS) if m else None, nodes=type == "proxmox" or bool(m and m.NODES), snapshot_memory=m.SNAPSHOT_MEMORY if m else "choice", snapshot_description=getattr(m, "SNAPSHOT_DESCRIPTION", True), credential=getattr(m, "SECRET", "password"), has_password=bool(m and m.TRANSPORT == "tls"), live=list(getattr(m, "LIVE", ())), vlan=getattr(m, "VLAN", type == "proxmox"))
+
+
+def options(conn, secret, node):
+    m = ALL[conn["type"]]
+    if "vm_create" not in m.OPS:
+        raise NotPossible(f"Creating VMs is not available on {m.NAME} yet.")
+    return machines.options(m, conn, secret, node)
+
+
+def networks(conn, secret):
+    m = ALL.get(conn["type"])
+    if not m or "net_create" not in m.OPS:
+        raise NotPossible(f"The networks of {name(conn['type'])} are not here.")
+    return lans.view(lans.options(m, conn, secret))
 
 
 def guides():
@@ -119,7 +136,9 @@ def _elsewhere(conn, uid):
 def view(conn, secret, path):
     m = ALL[conn["type"]]
     e = m.read(conn, secret, path)
-    e["snapshots"] = [{k: v for k, v in x.items() if not k.startswith("_")} for x in e["snapshots"]]
+    e["cd"] = {k: v for k, v in e["cd"].items() if not k.startswith("_")} if e.get("cd") else None
+    for l in ("snapshots", "disks", "nics"):
+        e[l] = [{k: v for k, v in x.items() if not k.startswith("_")} for x in e[l]]
     return dict(dict(type=conn["type"], kind="vm", node=None, cores_per_socket=1, ip=[], cd=None, question="", protected=False, locked="", template=False, pending=False, permissions=dict(vm=True)), **{k: v for k, v in e.items() if not k.startswith("_")})
 
 
@@ -134,8 +153,25 @@ def _snapshot(e, d):
     return x
 
 
+def _configure(m, conn, secret, op, d):
+    e = None if op == "vm_create" else m.read(conn, secret, str(d.get("path")))
+    if e and e.get("locked"):
+        raise NotPossible(f"The server has the VM locked ({e['locked']}). Wait for it to finish.")
+    title, x, warnings, k, o = machines.plan(m, conn, secret, op, e, d)
+    if op == "vm_delete" and hasattr(m, "deleting"):
+        warnings += m.deleting(conn, secret, e)
+    text, order, show = m.order(e, op, x, o)
+    return dict(_plan(title, [_p(text, order, "", show)], warnings + list(m.remarks(e, op, x)), **k), no_undo=True, limit=6 * 3600 if op in ("disk_add", "disk_expand") else 3600)
+
+
 def plan_op(conn, secret, op, d):
     m = ALL[conn["type"]]
+    if op in machines.OPS:
+        return _configure(m, conn, secret, op, d)
+    if op in lans.OPS:
+        title, x, warnings, k = lans.plan(m, conn, secret, op, d)
+        text, order, show, more = m.network_order(op, x)
+        return dict(_plan(title, [_p(text, dict(order, lan=op), "", show)], warnings + more, **k), no_undo=True, limit=900)
     e = m.read(conn, secret, str(d.get("path")))
     n, state, d = e["name"], e["state"], dict(d)
     if op in STATES and state not in STATES[op]:
@@ -190,7 +226,8 @@ def execute(conn, secret, steps, progress, limit=900):
     for i, p in enumerate(steps, 1):
         copies.start()
         try:
-            text = ALL[conn["type"]].perform(conn, secret, p["perform"], limit)
+            m, o = ALL[conn["type"]], p["perform"]
+            text = (m.network_perform if "lan" in o else m.perform)(conn, secret, o, limit)
         except NoAnswer as e:
             return "uncertain", str(e)
         except (ConnectionFailure, NotPossible) as e:

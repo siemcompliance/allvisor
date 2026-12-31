@@ -80,7 +80,8 @@ class WinRM(tp.API):
     def on_Send(self, t, shell):
         x = t.find(f".//{{{R}}}Stream")
         c = self.shells[shell][x.get("CommandId")]
-        c["p"].stdin.write(base64.b64decode(x.text))
+        script = base64.b64decode(base64.b64decode(x.text)).decode()       # its disks are imaginary: the module also answers for the files
+        c["p"].stdin.write(base64.b64encode(("Import-Module Hyper-V\n" + script).encode()) + b"\n")
         assert x.get("End") == "true"
         if self.cut_after and self.cut_after in base64.b64decode(base64.b64decode(x.text)).decode():
             type(self).cut, type(self).cut_after = "Receive", None

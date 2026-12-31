@@ -21,7 +21,8 @@ IP = "127.0.0.21"
 
 
 def machine(name, **k):
-    return dict(dict(id=str(uuid.uuid4()), name=name, state="Off", cpus=2, memory=4 * 2**30, generation=2, clustered=False, disks=["D:\\VMs\\a.vhdx"], switches=["External ñ"], tools=True, checkpoints="Production", current=None, snapshots=[], nostart=False, fails=None), **k)
+    i = str(uuid.uuid4())
+    return dict(dict(id=i, name=name, dvd=None, nics=[dict(id=f"Microsoft:{i}\\0", switch="External ñ", vlan=30)], firmware={}, state="Off", cpus=2, memory=4 * 2**30, generation=2, clustered=False, disks=["D:\\VMs\\a.vhdx"], tools=True, checkpoints="Production", current=None, snapshots=[], nostart=False, fails=None), **k)
 
 
 class Lab:
@@ -37,7 +38,7 @@ class Lab:
         self.port = self.s.server_address[1]
 
     def put(self, *vms):
-        json.dump(dict(vms=list(vms)), open(self.f, "w"))
+        json.dump(dict(vms=list(vms), files={}, notpm=False), open(self.f, "w"))
 
     def vm(self, name):
         return next(v for v in json.load(open(self.f))["vms"] if v["name"] == name)
@@ -81,7 +82,7 @@ def test_inventory(admin, panel, hv, cid):
     assert x["error"] is None and x["platform"] == "Hyper-V" and x["has_password"] and i["version"] == "Windows Server 2025 Standard (Hyper-V)"
     assert i["machines"][0] == dict(name="HV1", cpu="Xeon", cores_per_socket=16, signature=None, ram_mb=65536, is_powered_on=True, vendor="Dell Inc.", model="R650")
     assert [(d["name"], d["type"], d["total"]) for d in i["datastores"]] == [("C:", "NTFS", 100 * 2**30), ("D:", "ReFS", 1000 * 2**30)]
-    assert i["networks"] == [dict(name="External ñ", vlan=0, switch="External")]
+    assert i["networks"] == [dict(name="External ñ", vlan=0, switch="External"), dict(name="Inside", vlan=0, switch="Internal")]
     v = pl.vm(admin, cid, "web ñ")
     assert (v["ds"], v["state"], v["ram_mb"], v["cpus"], v["networks"], v["disks"], v["ha"]) == ("D:", "powered_off", 4096, 2, ["External ñ"], 1, None)
     v = pl.vm(admin, cid, "no tools")
@@ -140,6 +141,64 @@ def test_snapshots(admin, hv, cid):
     hv.set("web ñ", checkpoints="Disabled")
     assert "turned off" in pl.refused(admin, cid, "snap_create", path=pl.vm(admin, cid, "web ñ")["path"], name="x")
     assert "no longer exists" in pl.refused(admin, cid, "snap_revert", path=p, snapshot="nope")
+
+
+def test_create_and_change(admin, hv, cid):
+    files = lambda: json.load(open(hv.f))["files"]
+    o = admin(f"connections/{cid}/vm-options")
+    assert o["isos"] == [dict(id="D:\\ISO\\debian ñ.iso", name="debian ñ.iso")] and {x["name"]: x["folder"] for x in o["storages"]} == {"C:": "C:\\Hyper-V", "D:": "D:\\VMs"}
+    n, disk = "it's new ñ $(1)", "D:\\VMs\\it's new ñ $(1)\\Virtual Hard Disks\\it's new ñ $(1).vhdx"
+    what = dict(name=n, so="linux", firmware="efi", cpus=3, ram_mb=1024, disk_gb=10, storage_name="D:", network="Inside", vlan=7, iso=o["isos"][0]["id"])
+    assert "folder" in pl.refused(admin, cid, "vm_create", **{**what, "name": "..\\x"})
+    pl.done(admin, cid, "vm_create", **what)
+    p, w = pl.vm(admin, cid, n)["path"], hv.vm(n)
+    e = pl.look(admin, cid, p)
+    assert (e["cpus"], e["ram_mb"], e["firmware"], e["cd"]["iso"]) == (3, 1024, "efi", what["iso"]) and [(x["key"], x["file"], x["bytes"]) for x in e["disks"]] == [("SCSI 0:0", disk, 10 * 2**30)] and [(x["network"], x["vlan"]) for x in e["nics"]] == [("Inside", 7)]
+    assert w["firmware"] == dict(template="MicrosoftUEFICertificateAuthority", order=3)
+    pl.done(admin, cid, "vm_create", **{**what, "name": "w11", "so": "win11", "network": "", "iso": ""})
+    assert hv.vm("w11")["firmware"]["tpm"] and not hv.vm("w11")["nics"]
+    before, d = files(), json.load(open(hv.f))
+    json.dump(dict(d, notpm=True), open(hv.f, "w"))
+    r = pl.change(admin, cid, "vm_create", **{**what, "name": "half", "so": "win11"})
+    assert r["state"] == "failed" and "no TPM here" in r["output"] and files() == before and not [v for v in json.load(open(hv.f))["vms"] if v["name"] == "half"]       # nothing is left halfway
+    pl.done(admin, cid, "vm_edit", path=p, name="new2", cpus=1, ram_mb=16384)
+    pl.done(admin, cid, "disk_expand", path=p, key="SCSI 0:0", disk_gb=20)
+    pl.done(admin, cid, "disk_add", path=p, disk_gb=5, storage_name="C:")
+    pl.done(admin, cid, "nic_add", path=p, network="External ñ", vlan=9)
+    e = pl.look(admin, cid, p)
+    pl.done(admin, cid, "nic_network", path=p, key=e["nics"][0]["key"], network="External ñ", vlan=0)
+    pl.done(admin, cid, "cd_set", path=p, iso="")
+    pl.done(admin, cid, "vm_power_on", path=p)
+    for op, more in (("vm_edit", dict(name="z", cpus=1, ram_mb=512)), ("disk_remove", dict(key="SCSI 0:0")), ("vm_delete", {})):
+        assert "Shut down" in pl.refused(admin, cid, op, path=p, **more)
+    pl.done(admin, cid, "disk_add", path=p, disk_gb=1, storage_name="D:")
+    pl.done(admin, cid, "cd_set", path=p, iso=what["iso"])
+    pl.done(admin, cid, "vm_power_off", path=p)
+    e = pl.look(admin, cid, p)
+    assert (e["name"], e["cpus"], e["ram_mb"], e["cd"]["iso"]) == ("new2", 1, 16384, what["iso"]) and [(x["file"].split("\\")[-1], x["bytes"] // 2**30) for x in e["disks"]] == [(n + ".vhdx", 20), ("new2-1.vhdx", 5), ("new2-1.vhdx", 1)] and [(x["network"], x["vlan"]) for x in e["nics"]] == [("External ñ", 0), ("External ñ", 9)]
+    assert "stays in C:" in " ".join(pl.done(admin, cid, "disk_remove", path=p, key="SCSI 0:1")["warnings"])
+    pl.done(admin, cid, "nic_remove", path=p, key=e["nics"][1]["key"])
+    pl.done(admin, cid, "snap_create", path=p, name="s")
+    assert "checkpoints" in pl.refused(admin, cid, "disk_expand", path=p, key="SCSI 0:0", disk_gb=90)
+    d = json.load(open(hv.f))
+    d["files"]["D:\\child.vhdx"] = dict(size=1, parent=disk)
+    json.dump(d, open(hv.f, "w"))
+    old = hv.vm("w11")["disks"]
+    hv.set("w11", disks=["D:\\child.vhdx"])
+    assert "w11 also uses" in pl.refused(admin, cid, "vm_delete", path=p)
+    hv.set("w11", disks=old)
+    pl.done(admin, cid, "vm_delete", path=p)
+    pl.done(admin, cid, "vm_delete", path=pl.vm(admin, cid, "w11")["path"])
+    assert [x.split("\\")[-1] for x in files()] == ["new2-1.vhdx", "child.vhdx"]        # only the disk that was taken out, and ours
+    assert "failover cluster" in pl.refused(admin, cid, "vm_edit", path=pl.vm(admin, cid, "clustered")["path"], name="z", cpus=1, ram_mb=512)
+    hv.log()
+
+
+def test_networks(admin, cid):
+    o = admin(f"connections/{cid}/networks")
+    assert [x["name"].split(" (")[0] for x in o["on"]][:2] == ["The NIC NIC 3", "The NIC NIC 4"]       # the others are in use by the server or by a switch
+    pl.lan(admin, cid, "The NIC NIC 3", name="lab ñ' $x", kept="External ñ")
+    pl.lan(admin, cid, "Only between the VMs of", name="private")
 
 
 def test_what_goes_wrong(admin, hv, cid):

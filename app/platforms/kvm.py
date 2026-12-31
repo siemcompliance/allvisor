@@ -2,15 +2,21 @@
 import re
 import secrets
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
+from xml.sax.saxutils import escape, quoteattr
 
 from ..esxi_config import NotPossible, q, session
 from ..proxmox import NoAnswer
 from ..ssh import ConnectionFailure
+from . import lans, machines
 
 NAME, PORT, TRANSPORT, NODES = "KVM (libvirt)", 22, "ssh", False
-OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete")
+OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete", *machines.OPS, *lans.OPS)
+LIVE, VLAN = {"nic_add", "nic_network", "disk_add", "disk_expand", "cd_set"}, False      # what is taken out needs the system inside to let go of it
+VM_NAME, VM_NAME_HELP = r"[A-Za-z0-9][A-Za-z0-9._+-]{0,62}", "The name has only letters, numbers and . _ + -, without spaces (up to 63)."
+SYSTEMS = machines.LINUX_WINDOWS
 SNAPSHOT_MEMORY = "always"
-SNAPSHOT_NAME, SNAPSHOT_HELP = r"[A-Za-z0-9][A-Za-z0-9 ._:+()-]{0,79}", "The name starts with a letter or a number, and has only letters, numbers, spaces and . _ : + ( ) - (up to 80)."
+SNAPSHOT_NAME, SNAPSHOT_HELP = r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", "The name starts with a letter or a number, and has only letters, numbers and . _ - (up to 80). The newest versions of libvirt do not take spaces."
 USER, USER_HELP = r"[A-Za-z_][A-Za-z0-9_.-]{0,31}", "The user has only letters, numbers, dots, hyphens and underscores."
 VIRSH = "LC_ALL=C virsh -q -c qemu:///system"
 STATE = {"running": "powered_on", "idle": "powered_on", "blocked": "powered_on", "no state": "powered_on", "paused": "suspended", "pmsuspended": "suspended", "shut off": "powered_off", "crashed": "powered_off"}
@@ -44,7 +50,8 @@ def _ask(s, commands, timeout=60):
 
 def _reason(o):
     l = [re.sub(r"^error:\s*", "", x).strip() for x in o.strip().splitlines() if x.startswith("error:")] or o.strip().splitlines()[-2:] or ["it gave no reason"]
-    return " ".join(l)[:500]
+    t = " ".join(l)[:500]
+    return t + ". The newest versions of libvirt cannot do that with the VM running if the name of the snapshot has spaces or other signs: power it off first." if "Invalid job ID" in t else t
 
 
 def _xml(t):
@@ -154,7 +161,7 @@ def read(conn, secret, path):
     if not re.fullmatch(UUID, path):
         raise NotPossible("That VM is no longer on the server. Press \"Refresh\".")
     with session(conn) as s:
-        st, x, blocks, ip, names, cur = _ask(s, [f"domstate --reason {path}", f"dumpxml {path}", f"domblkinfo {path} --all", f"domifaddr {path}", f"snapshot-list {path} --name", f"snapshot-current {path} --name"])
+        st, x, blocks, ip, names, cur, info = _ask(s, [f"domstate --reason {path}", f"dumpxml {path}", f"domblkinfo {path} --all", f"domifaddr {path}", f"snapshot-list {path} --name", f"snapshot-current {path} --name", f"dominfo {path}"])
         x = _xml(x)
         if x is None:
             if "failed to get domain" in st:
@@ -185,9 +192,9 @@ def read(conn, secret, path):
     boot, agent = x.find("os"), any(c.find("target") is not None and c.find("target").get("name") == "org.qemu.guest_agent.0" and c.find("target").get("state") == "connected" for c in x.findall("devices/channel"))
     lib = next((e.get("id", "") for e in x.iter() if e.tag.endswith("}os")), "")
     return dict(id=w["uid"], path=w["uid"], **w, state=state, so=lib.split("//")[-1].split("/", 1)[-1] if lib else "", firmware="efi" if boot is not None and (boot.get("firmware") == "efi" or boot.find("loader") is not None) else "bios", tools=agent or x.find("features/acpi") is not None, ip=list(dict.fromkeys(ips)),
-                disks=[dict(key=d.find("target").get("dev"), file=_source(d), path=_source(d), bytes=sizes.get(d.find("target").get("dev"), 0), rdm=d.get("type") == "block" and _source(d).startswith("/dev/disk/"), cd=False, set=True) for d in disks if d.find("target") is not None],
-                nics=[dict(key=(n.find("target").get("dev") if n.find("target") is not None else None) or f"net{k}", network=_network(n), vlan=_number(n.find("vlan/tag").get("id", "")) if n.find("vlan/tag") is not None else 0, model=n.find("model").get("type", "") if n.find("model") is not None else "", mac=n.find("mac").get("address", "") if n.find("mac") is not None else "") for k, n in enumerate(x.findall("devices/interface"))],
-                cd=dict(key=cd.find("target").get("dev"), iso=_source(cd)) if cd is not None and cd.find("target") is not None else None, snapshots=l, locked=f"it is being moved or saved: {why}" if state == "unknown" and why else "", _why=why, _pm=st.startswith("pmsuspended"),
+                disks=[dict(key=d.find("target").get("dev"), file=_source(d), path=_source(d), _bus=d.find("target").get("bus", ""), bytes=sizes.get(d.find("target").get("dev"), 0), rdm=d.get("type") == "block" and _source(d).startswith("/dev/disk/"), cd=False, set=True) for d in disks if d.find("target") is not None],
+                nics=[dict(key=(n.find("target").get("dev") if n.find("target") is not None else None) or f"net{k}", network=_network(n), vlan=_number(n.find("vlan/tag").get("id", "")) if n.find("vlan/tag") is not None else 0, _type=n.get("type", ""), model=n.find("model").get("type", "") if n.find("model") is not None else "", mac=n.find("mac").get("address", "") if n.find("mac") is not None else "") for k, n in enumerate(x.findall("devices/interface"))],
+                cd=dict(key=cd.find("target").get("dev"), iso=_source(cd)) if cd is not None and cd.find("target") is not None else None, snapshots=l, locked=f"it is being moved or saved: {why}" if state == "unknown" and why else "", _why=why, _saved=bool(re.search(r"^Managed save: +yes", info, re.M)), _targets=[t.get("dev", "") for t in x.findall("devices/disk/target")], _topology=int(t.get("sockets", 1)) * int(t.get("dies", 1)) * int(t.get("cores", 1)) * int(t.get("threads", 1)) if (t := x.find("cpu/topology")) is not None else 0, _pm=st.startswith("pmsuspended"),
                 _formats={d.find("driver").get("type") if d.find("driver") is not None else "" for d in disks if d.get("snapshot") != "no" and d.find("readonly") is None})
 
 
@@ -196,8 +203,324 @@ def _v(t):
     return '"' + str(t).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+# ---------- creating and changing VMs ----------
+FILES, VOLUMES = ("dir", "fs", "netfs"), ("dir", "fs", "netfs", "logical", "zfs")
+BRIDGES = r"for b in /sys/class/net/*/bridge; do [ -e \"$b\" ] && basename \"${b%/bridge}\"; done; true".replace('\\"', '"')
+THEIRS = re.compile(r"docker\d+|br-[0-9a-f]{12}|virbr\d+")       # bridges that belong to other programs
+OSINFO = {"win11": "http://microsoft.com/win/11", "win10": "http://microsoft.com/win/10"}
+
+
+def _pools(s):
+    """The active ones where the disk of a VM can be."""
+    names = [n.strip() for n in _ask(s, ["pool-list --name"])[0].splitlines() if n.strip() and not n.startswith("error:")]
+    r, l = iter(_ask(s, [f"{c} {_v(n)}" for n in names for c in ("pool-refresh", "pool-dumpxml")], 120) if names else []), []
+    for n in names:
+        _, x = next(r), _xml(next(r))
+        if x is not None and x.get("type") in VOLUMES:
+            l.append(dict(name=n, type=x.get("type"), free_space=int(x.findtext("available") or 0), total=int(x.findtext("capacity") or 0), folder=(x.findtext("target/path") or "").rstrip("/")))
+    return l
+
+
+def _volumes(s, pools):
+    """-> [(pool, name, path)]"""
+    l = []
+    for p, t in zip(pools, _ask(s, [f"vol-list {_v(p['name'])}" for p in pools], 120) if pools else []):
+        l += [(p, m[1], m[2]) for m in re.finditer(r"^ *(.+?) {2,}(/.*?) *$", t, re.M)]
+    return l
+
+
+def options(conn, secret, node=""):
+    with session(conn) as s:
+        h = {k: v.strip() for k, v in (dict((b.split("\n", 1) + [""])[:2] for b in s.sh(SYSTEM, 30)[1].split("@@") if b)).items()}
+        pools = _pools(s)
+        isos = [dict(id=path, name=n) for p, n, path in _volumes(s, [p for p in pools if p["type"] in FILES]) if n.lower().endswith(".iso")]
+        names = [n.strip() for n in _ask(s, ["net-list --name"])[0].splitlines() if n.strip() and not n.startswith("error:")]
+        theirs = {b.get("name") for x in map(_xml, _ask(s, [f"net-dumpxml {_v(n)}" for n in names]) if names else []) if x is not None and (b := x.find("bridge")) is not None}
+        bridges = [b for b in s.sh(BRIDGES, 30)[1].split() if b not in theirs and b not in names and not THEIRS.fullmatch(b)]
+        fast, slow = (_xml(t) for t in _ask(s, ["domcapabilities --virttype kvm", "domcapabilities --virttype qemu"]))
+        caps = fast if fast is not None else slow
+        if caps is None:
+            raise NotPossible("This server cannot run VMs: libvirt does not find QEMU on it.")
+    tpm = next((x for x in caps.findall("devices/tpm") if x.get("supported") == "yes"), None)
+    return dict(nodes=[], node="", networks=[dict(name=n, kind="network") for n in names] + [dict(name=b, kind="bridge") for b in bridges], storages=pools, isos=isos, threads=_number(h.get("threads", "")), ram_mb=_number(h.get("mem", "")) // 1024,
+                fast=fast is not None, efi="efi" in [v.text for v in caps.findall("os/enum[@name='firmware']/value")], tpm=tpm is not None and "emulator" in [v.text for v in tpm.findall("enum[@name='backendModel']/value")], arch=caps.findtext("arch", "x86_64"))
+
+
+def _nic_xml(x, model):
+    n = x["network"]
+    return f"<interface type={quoteattr(n['kind'])}><source {n['kind']}={quoteattr(n['name'])}/><model type={quoteattr(model)}/></interface>"
+
+
+def _domain(o, d):
+    """The VM as libvirt wants it. The disk is still to be created: its path goes where it says @@DISK@@."""
+    win, block = d["so"].startswith("win"), d["storage"]["type"] not in FILES
+    if o["arch"] != "x86_64":
+        raise NotPossible("The panel only creates VMs on servers with Intel or AMD processors.")
+    if d["efi"] and not o["efi"]:
+        raise NotPossible("This server does not have the UEFI firmware for VMs. Install it there (ovmf on Debian and Ubuntu, edk2-ovmf on the Red Hat family), or choose BIOS.")
+    if d["so"] == "win11" and not o["tpm"]:
+        raise NotPossible("Windows 11 and Server 2025 need a TPM, and this server does not have the program that emulates it. Install swtpm there.")
+    bus, dev = ("sata", "sda") if win else ("scsi", "sda")
+    return "".join([f"<domain type='{'kvm' if o['fast'] else 'qemu'}'><name>{escape(d['name'])}</name>",
+        f"<metadata><libosinfo:libosinfo xmlns:libosinfo='http://libosinfo.org/xmlns/libvirt/domain/1.0'><libosinfo:os id='{OSINFO[d['so']]}'/></libosinfo:libosinfo></metadata>" if d["so"] in OSINFO else "",
+        f"<memory unit='MiB'>{d['ram_mb']}</memory><vcpu>{d['cpus']}</vcpu><os{' firmware=' + repr('efi') if d['efi'] else ''}><type arch='x86_64' machine='{'q35' if d['efi'] or win else 'pc'}'>hvm</type><boot dev='hd'/><boot dev='cdrom'/>{'<boot dev=' + repr('network') + '/>' if d['network'] else ''}</os>",
+        "<features><acpi/><apic/>" + ("<hyperv mode='custom'><relaxed state='on'/><vapic state='on'/><spinlocks state='on' retries='8191'/></hyperv>" if win else "") + "</features>", "<cpu mode='host-model'/>" if o["fast"] else "",
+        "<clock offset='localtime'><timer name='rtc' tickpolicy='catchup'/><timer name='pit' tickpolicy='delay'/><timer name='hpet' present='no'/>" + ("<timer name='hypervclock' present='yes'/>" if o["fast"] else "") + "</clock>" if win else "<clock offset='utc'/>",
+        f"<devices><disk type='{'block' if block else 'file'}' device='disk'><driver name='qemu' type='{'raw' if block else 'qcow2'}' discard='unmap'/><source {'dev' if block else 'file'}='@@DISK@@'/><target dev='{dev}' bus='{bus}'/></disk>",
+        "<disk type='file' device='cdrom'><driver name='qemu' type='raw'/>" + (f"<source file={quoteattr(d['iso']['id'])}/>" if d["iso"] else "") + "<target dev='sdz' bus='sata'/><readonly/></disk>",
+        "<controller type='pci' index='0' model='pcie-root'/>" + "<controller type='pci' model='pcie-root-port'/>" * 14 if d["efi"] or win else "",       # free places, to add adapters and disks while it runs
+        "" if win else "<controller type='scsi' model='virtio-scsi'/>", _nic_xml(d, "e1000e" if win else "virtio") if d["network"] else "", "<channel type='unix'><target type='virtio' name='org.qemu.guest_agent.0'/></channel><input type='tablet' bus='usb'/><graphics type='vnc' port='-1' autoport='yes' listen='127.0.0.1'/>",
+        "<video><model type='vga'/></video>", "<tpm model='tpm-crb'><backend type='emulator' version='2.0'/></tpm>" if d["so"] == "win11" else "", "" if win else "<rng model='virtio'><backend model='random'>/dev/urandom</backend></rng>", "</devices></domain>"])
+
+
+def _free_letter(e, prefix):
+    used = set(e["_targets"])
+    return next(prefix + c for c in "abcdefghijklmnopqrstuvwxy" if prefix + c not in used)
+
+
+def _configure(e, op, d, o):
+    """-> (text, what to do, equivalent command)"""
+    if e and e["_saved"]:
+        raise NotPossible("The memory of this VM was saved when the server was shut down, and it still counts on what it had. Power it on, shut it down in order, and change it then.")
+    u, live = e["uid"] if e else "", " --live" if e and e["state"] == "powered_on" else ""
+    both = " --config" + live
+    if op in ("vm_create", "disk_add"):
+        block = d["storage"]["type"] not in FILES
+        vol = dict(pool=d["storage"]["name"], gb=d["disk_gb"], ext="" if block else ".qcow2", raw=block)
+        show = f"virsh vol-create-as {_v(vol['pool'])} {{}}{vol['ext']} {vol['gb']}G" + ("" if block else " --format qcow2")
+    if op == "vm_create":
+        return f"Create it, with a {d['disk_gb']} GB disk on {vol['pool']}", dict(do="create", vol=dict(vol, name=d["name"]), xml=_domain(o, d), name=d["name"]), show.format(d["name"]) + " && virsh define …"
+    if op == "vm_edit":
+        c = []
+        if "cpus" in d:
+            if e["_topology"] and d["cpus"] > e["_topology"]:
+                raise NotPossible(f"This VM says how its {e['_topology']} vCPUs are spread in sockets and cores, so it cannot have more. Change that first with virt-manager or \"virsh edit\".")
+            c += ([] if e["_topology"] else [f"setvcpus {u} {d['cpus']} --maximum --config"]) + [f"setvcpus {u} {d['cpus']} --config"]
+        if "ram_mb" in d:
+            c += [f"setmaxmem {u} {d['ram_mb']}M --config", f"setmem {u} {d['ram_mb']}M --config"]
+        if "name" in d:
+            c += [f"domrename {u} {_v(d['name'])}"]
+        return "Save the configuration", dict(do="run", virsh=c), " && ".join("virsh " + x for x in c)
+    if op == "nic_add":
+        n, model = d["network"], e["nics"][0]["model"] if e["nics"] else "virtio"
+        c = f"attach-interface {u} {n['kind']} {_v(n['name'])}" + (f" --model {model}" if model else "") + both
+        return f"Add it, on {n['name']}", dict(do="run", virsh=[c]), "virsh " + c
+    if op in ("nic_network", "nic_remove") and not d["nic"]["mac"]:
+        raise NotPossible("That adapter has no MAC address to tell it apart from the others.")
+    if op == "nic_network":
+        n = d["network"]
+        return f"Move {d['nic']['key']} to {n['name']}", dict(do="network", mac=d["nic"]["mac"], kind=n["kind"], name=n["name"], live=bool(live)), f"virsh update-device {u} … {both.strip()}"
+    if op == "nic_remove":
+        c = f"detach-interface {u} {d['nic']['_type']} --mac {d['nic']['mac']} --config"
+        return f"Remove {d['nic']['key']}" + (f", which is on {d['nic']['network']}" if d["nic"]["network"] else ""), dict(do="run", virsh=[c]), "virsh " + c
+    if op == "disk_add":
+        kinds = [x["_bus"] for x in e["disks"]]
+        bus = next((b for b in ("scsi", "virtio", "sata") if b in kinds), "virtio")
+        if live and bus == "sata":
+            raise NotPossible("The disks of this VM are SATA, and those can only be added with the VM powered off.")
+        t = _free_letter(e, "vd" if bus == "virtio" else "sd")
+        return f"Create {t}, {d['disk_gb']} GB, on {vol['pool']}", dict(do="disk", vol=dict(vol, name=f"{e['name']}-{t}"), attach=f"--target {t} --targetbus {bus} --subdriver {'raw' if block else 'qcow2'} --sourcetype {'block' if block else 'file'}{both}"), show.format(_v(f"{e['name']}-{t}")) + f" && virsh attach-disk {u} … --target {t}{both}"
+    if op == "disk_expand":
+        x = d["disk"]
+        c = f"blockresize {u} {_v(x['key'])} {d['disk_gb']}G" if live else f"vol-resize {_v(x['path'])} {d['disk_gb']}G"
+        return f"Expand {x['key']}", dict(do="run", virsh=[c]), "virsh " + c
+    if op == "disk_remove":
+        c = f"detach-disk {u} {_v(d['disk']['key'])} --config"
+        return f"Disconnect {d['disk']['key']}", dict(do="run", virsh=[c]), "virsh " + c
+    if op == "cd_set":
+        iso, cd = d["iso"], e["cd"]
+        if not cd and live:
+            raise NotPossible("The VM has no CD drive, and it can only be added with the VM powered off.")
+        c = f"change-media {u} {_v(cd['key'])} " + (f"{_v(iso['id'])} --update" if iso else "--eject") + both if cd else f"attach-disk {u} {_v(iso['id'])} {_free_letter(e, 'sd')} --type cdrom --mode readonly --targetbus sata --config"
+        return f"Connect {iso['name']}" if iso else "Leave the CD empty", dict(do="run", virsh=[c]), "virsh " + c
+    return "Delete the VM and its disks", dict(do="delete"), f"virsh undefine {u} --nvram --managed-save --snapshots-metadata --storage …"
+
+
+def _mine(s, uid):
+    """What is deleted with a VM: its disks in a pool, if nobody else uses them. -> (targets to delete, files that are left)"""
+    x = _xml(_ask(s, [f"dumpxml {uid} --inactive"])[0])
+    if x is None:
+        raise ConnectionFailure("The VM is no longer there. Nothing was done.")
+    pools = _pools(s)
+    vols = _volumes(s, pools)
+    paths = {path: (p, n) for p, n, path in vols}
+    disks = [(d.find("target").get("dev"), paths_of(d, vols), d.find("shareable") is not None) for d in _what(x)[1] if d.find("target") is not None and _source(d)]
+    theirs = {p for _, p, _ in disks}
+    ids = [u for u in _ask(s, ["list --all --uuid"])[0].split() if re.fullmatch(UUID, u) and u != uid]
+    for t in _ask(s, [f"dumpxml {u} --inactive" for u in ids], 120) if ids else []:
+        y = _xml(t)
+        used = theirs & {paths_of(d, vols) for d in y.findall("devices/disk")} if y is not None else set()
+        if used:
+            raise NotPossible(f"The VM {y.findtext('name')} also uses {', '.join(sorted(used))}. Remove it from one of them first.")
+    mine = [paths[p] for p in theirs if p in paths]
+    for (p, n, path), t in zip(vols, _ask(s, [f"vol-dumpxml {_v(path)}" for _, _, path in vols], 180) if vols and mine else []):
+        y = _xml(t)
+        base = y.findtext("backingStore/path") if y is not None else None
+        if base in theirs and path not in theirs:
+            raise NotPossible(f"The disk {path} is built on top of {base}, which belongs to this VM: deleting it would ruin the other one.")
+    ok = [t for t, p, shared in disks if p in paths and not shared]
+    return ok, [p for t, p, shared in disks if t not in ok]
+
+
+def paths_of(d, vols):
+    s = d.find("source")
+    if s is not None and s.get("volume"):
+        return next((path for p, n, path in vols if p["name"] == s.get("pool") and n == s.get("volume")), _source(d))
+    return _source(d)
+
+
+def deleting(conn, secret, e):
+    """Before preparing it. -> warnings"""
+    with session(conn) as s:
+        left = _mine(s, e["uid"])[1]
+    return [f"These disks are not in a storage pool of libvirt, or are shared, so they are not deleted: {', '.join(left)}."] if left else []
+
+
+def _run(s, c, limit=300):
+    try:
+        r = _ask(s, [c], limit)[0]
+    except ConnectionFailure as e:
+        raise NoAnswer(f"The answer did not arrive, so it is not known whether it was done: {e}")
+    if re.search(r"^error:", r, re.M):
+        raise ConnectionFailure(f"libvirt did not do it: {_reason(r)}")
+    return r
+
+
+def _with_file(s, xml, c, limit=300):
+    """An order of virsh that takes the XML from a file, which is deleted afterwards."""
+    f = "/tmp/.allvisor-" + secrets.token_hex(12)
+    rc, o = s.sh(f"umask 077; set -C; printf %s {q(xml)} > {f}", 60)
+    if rc:
+        raise ConnectionFailure(f"The server has no room in /tmp to prepare the change: {o.strip()[-200:]}")
+    try:
+        return _run(s, c.format(f), limit)
+    finally:
+        try:
+            s.sh(f"rm -f {f}", 30)
+        except ConnectionFailure:
+            pass
+
+
+def _new_volume(s, v, limit):
+    n = v["name"] + v["ext"]
+    _run(s, f"vol-create-as {_v(v['pool'])} {_v(n)} {v['gb']}G" + ("" if v["raw"] else " --format qcow2"), limit)
+    return n, _run(s, f"vol-path {_v(n)} --pool {_v(v['pool'])}").strip()
+
+
+@contextmanager
+def _volume(s, v, limit):
+    """A new disk, that goes away if what comes next is refused. If it is not known, it stays: the VM may be using it."""
+    n, path = _new_volume(s, v, limit)
+    try:
+        yield path
+    except (ConnectionFailure, NotPossible) as e:
+        if isinstance(e, NoAnswer):
+            raise
+        try:
+            _run(s, f"vol-delete {_v(n)} --pool {_v(v['pool'])}")
+        except ConnectionFailure as x:
+            raise ConnectionFailure(f"{e} The new disk {path} could not be deleted: {x}")
+        raise
+
+
+def _do(s, o, limit):
+    u, do = o["uid"], o["do"]
+    if do == "create":
+        with _volume(s, o["vol"], limit) as path:
+            _with_file(s, o["xml"].replace("@@DISK@@", escape(path, {"'": "&apos;"})), "define {} --validate")
+    elif do == "disk":
+        with _volume(s, o["vol"], limit) as path:
+            _run(s, f"attach-disk {u} {_v(path)} {o['attach']}")
+    elif do == "network":
+        for how in ("--config", "--live") if o["live"] else ("--config",):
+            x = _xml(_ask(s, [f"dumpxml {u}" + (" --inactive" if how == "--config" else "")])[0])
+            n = next((n for n in x.findall("devices/interface") if n.find("mac") is not None and n.find("mac").get("address") == o["mac"]), None) if x is not None else None
+            if n is None:
+                raise ConnectionFailure("That network adapter is no longer there.")
+            n.set("type", o["kind"])
+            for y in [y for y in n if y.tag in ("source", "virtualport", "vlan")]:
+                n.remove(y)
+            ET.SubElement(n, "source", {o["kind"]: o["name"]})
+            _with_file(s, ET.tostring(n, encoding="unicode"), f"update-device {u} {{}} {how}")
+    elif do == "delete":
+        mine, left = _mine(s, u)
+        r = _run(s, f"undefine {u} --nvram --managed-save --snapshots-metadata --checkpoints-metadata" + (f" --storage {_v(','.join(mine))}" if mine else ""), limit)
+        return f"Not deleted: {', '.join(left)}." if left else ""
+    else:
+        for i, c in enumerate(o["virsh"]):
+            try:
+                _run(s, c, limit)
+            except ConnectionFailure as e:
+                if i and not isinstance(e, NoAnswer):
+                    raise ConnectionFailure(f"{e} What came before it was done: look at the VM.")
+                raise
+    return ""
+
+
+# ---------- networks ----------
+def networks(conn, secret=None):
+    with session(conn) as s:
+        ids = [u for u in _ask(s, ["net-list --all --uuid"])[0].split() if re.fullmatch(UUID, u)]
+        r = _ask(s, [f"{c} {u}" for u in ids for c in ("net-dumpxml", "net-info")]) if ids else []
+        bridges = s.sh(BRIDGES, 30)[1].split()
+        used = s.sh("ip -o -4 addr show; ip -4 route show", 30)[1]
+    l, theirs = [], set()
+    for k, u in enumerate(ids):
+        x = _xml(r[2 * k])
+        if x is None:
+            continue
+        how, b, v = x.find("forward"), x.find("bridge"), x.find("vlan/tag")
+        how, b = how.get("mode", "nat") if how is not None else "", b.get("name", "") if b is not None else ""
+        if how != "bridge":
+            theirs.add(b)
+        used += " ".join(i.get("address", "") for i in x.findall("ip"))
+        l.append(dict(id=u, name=x.findtext("name", ""), vlan=_number(v.get("id", "")) if v is not None else 0, on={"": "Only between the VMs", "nat": "NAT through the server", "bridge": f"The bridge {b}"}.get(how, how), keep="", _active=bool(re.search(r"^Active: *yes", r[2 * k + 1], re.M))))
+    free = next((n for n in range(130, 250) if f"192.168.{n}." not in used), None)
+    return dict(on=[dict(id="bridge:" + b, name=f"The bridge {b} of the server") for b in bridges if b not in theirs and not THEIRS.fullmatch(b)] + ([dict(id="nat", name=f"Its own network, 192.168.{free}.0/24, that goes out through the server (NAT)", _n=free)] if free else []) + [dict(id="only", name="Only between the VMs of this server")],
+                networks=l, name=(r"[A-Za-z0-9][A-Za-z0-9._-]{0,49}", "The name has only letters, numbers and . _ - (up to 50)."), note="To give the VMs a network of your own switch, the server needs a bridge over one of its NICs. That is made in the configuration of its Linux, and then it is on this list.")
+
+
+def network_order(op, d):
+    if op == "net_delete":
+        n = d["network"]
+        return "Stop it and delete it", dict(uid=n["id"], active=n["_active"]), f"virsh net-destroy {n['id']} ; virsh net-undefine {n['id']}", ["The devices that are not from this panel and use it lose the network."] if n["_active"] else []
+    k, n = d["on"]["id"], d["name"]
+    if k.startswith("bridge:"):
+        x = f"<forward mode='bridge'/><bridge name={quoteattr(k[7:])}/>"
+    elif k == "nat":
+        a = f"192.168.{d['on']['_n']}"
+        x = f"<forward mode='nat'/><bridge stp='on' delay='0'/><ip address='{a}.1' netmask='255.255.255.0'><dhcp><range start='{a}.2' end='{a}.254'/></dhcp></ip>"
+    else:
+        x = "<bridge stp='on' delay='0'/>"
+    return f"Define it, start it and leave it starting with the server: {d['on']['name']}", dict(name=n, xml=f"<network><name>{escape(n)}</name>{x}</network>"), "virsh net-define … ; virsh net-start … ; virsh net-autostart …", ["The VMs do not get an address by themselves in it: it has no DHCP."] if k == "only" else []
+
+
+def network_perform(conn, secret, o, limit):
+    with session(conn) as s:
+        _ask(s, ["version"])
+        if o["lan"] == "net_delete":
+            if o["active"]:
+                _run(s, f"net-destroy {o['uid']}")
+            _run(s, f"net-undefine {o['uid']}")
+            return ""
+        n = _v(o["name"])
+        _with_file(s, o["xml"], "net-define {}")
+        try:
+            _run(s, f"net-start {n}")
+            _run(s, f"net-autostart {n}")
+        except NoAnswer:
+            raise
+        except ConnectionFailure:
+            _ask(s, [f"net-destroy {n}", f"net-undefine {n}"])
+            raise
+    return ""
+
+
 # ---------- changes ----------
-def order(e, op, d):
+def order(e, op, d, o=None):
+    if op in machines.OPS:
+        text, x, show = _configure(e, op, d, o)
+        return text, dict(x, uid=e["uid"] if e else "", state=e["state"] if e else ""), show
     s = d.get("snapshot") or {}
     if op.startswith("snap_"):
         if op != "snap_create" and s["external"]:
@@ -216,6 +539,10 @@ def order(e, op, d):
 
 
 def remarks(e, op, d):
+    if op == "vm_create" and d["so"].startswith("win"):
+        yield "The disk and the network use models that Windows already knows. With the VirtIO drivers installed they would be faster."
+    if op == "disk_remove":
+        yield f"The data is not deleted: it stays in {d['disk']['path']}."
     if op == "vm_suspend":
         yield "It stops serving until you resume it. Its memory stays in use on the server."
     if op == "snap_create" and e["state"] == "powered_on":
@@ -229,9 +556,16 @@ SHUTDOWN = 300
 
 def perform(conn, secret, o, limit):
     with session(conn) as s:
+        if o.get("do") == "create":
+            _ask(s, ["version"])
+            return _do(s, o, limit)
         st, why = _state(_ask(s, [f"domstate --reason {o['uid']}"])[0])       # and it proves that the server answers, before asking for anything
         if st == "unknown":
             raise ConnectionFailure("The VM is no longer there, or it is being moved or saved" + (f" ({why})" if why else "") + ". Nothing was done.")
+        if o.get("do"):
+            if st != o["state"]:
+                raise ConnectionFailure("The VM was powered on or off in the meantime. Nothing was done: prepare the change again.")
+            return _do(s, o, limit)
         try:
             r = _ask(s, [o["virsh"]], limit)[0]
         except ConnectionFailure as e:

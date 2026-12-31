@@ -101,6 +101,99 @@ def test_snapshots(admin, x):
     assert [y["name"] for y in pl.look(admin, x.cid, q)["snapshots"]] == ["one"]
 
 
+def test_create_and_change(admin, x):
+    k = x.type
+    o = admin(f"connections/{x.cid}/vm-options")
+    node = dict(nutanix="C1", ovirt="Default", kubevirt="prod")[k]
+    assert (o["node"], o["node_label"]) == (node, "Namespace" if k == "kubevirt" else "Cluster") and len(o["isos"]) == 1 and o["threads"] == 32 * (2 if k == "nutanix" else 1)
+    a, b = dict(nutanix=("Storage", "VLAN 20"), ovirt=("storage", "ovirtmgmt ñ"), kubevirt=("Pod network",) * 2)[k]
+    ds, iso, odd = o["storages"][0]["name"], o["isos"][0]["id"], "new-1" if k == "kubevirt" else "new.1"
+    what = dict(name=odd, node=node, so="linux", firmware="efi", cpus=2, ram_mb=1024, disk_gb=10, storage_name=ds, network=a, iso=iso)
+    assert "not available" in pl.refused(admin, x.cid, "vm_create", **{**what, "node": "nope"}) and "name" in pl.refused(admin, x.cid, "vm_create", **{**what, "name": " "}) and "already a VM" in pl.refused(admin, x.cid, "vm_create", **{**what, "name": "web"})
+    pl.done(admin, x.cid, "vm_create", **what)
+    p = path(admin, x, odd)
+    look = lambda: pl.look(admin, x.cid, p)
+    sizes = lambda e: [y["bytes"] // lab.GB for y in e["disks"]]
+    e = look()
+    assert (e["state"], e["cpus"], e["ram_mb"], e["firmware"], sizes(e), [y["network"] for y in e["nics"]]) == ("powered_off", 2, 1024, "efi", [10], [a]) and e["cd"]["iso"]
+    if k != "kubevirt":
+        pl.done(admin, x.cid, "vm_edit", path=p, name="new2", cpus=4, ram_mb=2048)
+        pl.done(admin, x.cid, "nic_add", path=p, network=b)
+        assert [y["network"] for y in look()["nics"]] == [a, b]
+        pl.done(admin, x.cid, "nic_network", path=p, key=e["nics"][0]["key"], network=b)
+    else:
+        assert "cannot be changed" in pl.refused(admin, x.cid, "vm_edit", path=p, name="new2", cpus=4, ram_mb=2048) and "only have one" in pl.refused(admin, x.cid, "nic_add", path=p, network=b)
+        pl.done(admin, x.cid, "vm_edit", path=p, name=odd, cpus=4, ram_mb=2048)
+        pl.done(admin, x.cid, "nic_remove", path=p, key=e["nics"][0]["key"])
+        for _ in "ab":
+            assert x.w.vms[p]["spec"]["template"]["spec"]["domain"]["devices"]["autoattachPodInterface"] is False
+            pl.done(admin, x.cid, "nic_add", path=p, network=b)
+            pl.done(admin, x.cid, "nic_remove", path=p, key="nic0")
+        pl.done(admin, x.cid, "nic_add", path=p, network=b)
+    pl.done(admin, x.cid, "disk_expand", path=p, key=e["disks"][0]["key"], disk_gb=20)
+    pl.done(admin, x.cid, "disk_add", path=p, disk_gb=5, storage_name=ds)
+    pl.done(admin, x.cid, "cd_set", path=p, iso="")
+    e = look()
+    assert (e["cpus"], e["ram_mb"], sizes(e), {y["network"] for y in e["nics"]}) == (4, 2048, [20, 5], {b}) and not (e["cd"] and e["cd"]["iso"])
+    pl.done(admin, x.cid, "cd_set", path=p, iso=iso)
+    pl.done(admin, x.cid, "vm_power_on", path=p)
+    assert "Shut down" in pl.refused(admin, x.cid, "vm_edit", path=p, name="z", cpus=1, ram_mb=512) and "Shut down" in pl.refused(admin, x.cid, "vm_delete", path=p)
+    live = pl.server(admin, x.cid)["live"]
+    pl.done(admin, x.cid, "disk_expand", path=p, key=e["disks"][0]["key"], disk_gb=21) if "disk_expand" in live else pl.refused(admin, x.cid, "disk_expand", path=p, key=e["disks"][0]["key"], disk_gb=21)
+    if "cd_set" in live:
+        pl.done(admin, x.cid, "cd_set", path=p, iso="")
+        pl.done(admin, x.cid, "cd_set", path=p, iso=iso)
+        pl.done(admin, x.cid, "disk_add", path=p, disk_gb=1, storage_name=ds)
+    pl.done(admin, x.cid, "vm_power_off", path=p)
+    e = look()
+    r = pl.done(admin, x.cid, "disk_remove", path=p, key=e["disks"][1]["key"], **({"confirm": e["name"]} if k == "nutanix" else {}))
+    assert ("deletes it with all its data" if k == "nutanix" else "The data is not deleted") in " ".join(r["warnings"])
+    pl.done(admin, x.cid, "nic_remove", path=p, key=e["nics"][-1]["key"])
+    f = look()
+    assert len(f["disks"]) == len(e["disks"]) - 1 and len(f["nics"]) == len(e["nics"]) - 1
+    if k == "ovirt":       # nothing is left halfway
+        x.w.fails["nics"] = "MAC pool is empty"
+        r = pl.change(admin, x.cid, "vm_create", **{**what, "name": "half"})
+        assert r["state"] == "failed" and "MAC pool" in r["output"] and "half" not in [v["name"] for v in x.w.vms.values()]
+    if k == "kubevirt":
+        left = lambda: {c["metadata"]["name"] for c in x.w.pvc}
+        assert f"{odd}-disk1" in left()
+        pl.done(admin, x.cid, "disk_add", path=p, disk_gb=1, storage_name=ds)       # with the old one still there
+        assert f"{odd}-disk1-2" in left()
+        for x.w.cdi in (False, True):
+            x.w.fails["virtualmachines"] = "admission webhook denied the request"
+            r = pl.change(admin, x.cid, "vm_create", **{**what, "name": "half"})
+            assert r["state"] == "failed" and "webhook denied" in r["output"] and "half-disk0" not in left() and not x.w.data
+        pl.done(admin, x.cid, "vm_create", **{**what, "name": "two", "so": "win11"})
+        assert "two-disk0" in left() and "two-disk0" in str(x.w.data)
+        x.w.vms["prod/web"]["spec"]["template"]["spec"]["volumes"][1] = dict(name="ci", persistentVolumeClaim=dict(claimName="two-disk0"))       # shared
+        r = pl.done(admin, x.cid, "vm_delete", path="prod/two")
+        assert "also used by other VMs" in str(r["warnings"]) and "two-disk0" in left()
+        x.w.vms["prod/web"]["spec"]["template"]["spec"]["volumes"][1] = dict(name="ci", cloudInitNoCloud={})
+        x.w.cdi = False
+    pl.done(admin, x.cid, "vm_delete", path=p)
+    assert e["name"] not in [y["name"] for y in pl.server(admin, x.cid)["inventory"]["vms"]] and (k != "kubevirt" or f"{odd}-disk0" not in left() and "debian-iso" in left())
+
+
+def test_networks(admin, x):
+    if x.type == "nutanix":
+        pl.lan(admin, x.cid, "C1", vlan=30, busy="VLAN 20")
+    elif x.type == "ovirt":
+        assert "needs a VLAN" in pl.refused(admin, x.cid, "net_create", name="lan30", on=x.w.net["id"])
+        pl.lan(admin, x.cid, "The same NICs as ovirtmgmt", name="lan30", vlan=30, kept="ovirtmgmt ñ")
+        x.w.fails["setup"] = "Bridge name already exists"
+        r = pl.change(admin, x.cid, "net_create", name="half", on=x.w.net["id"], vlan=5)
+        assert r["state"] == "failed" and "Bridge name" in r["output"] and "half" not in [n["name"] for n in x.w.nets]
+    else:
+        assert "Multus" in str(admin(f"connections/{x.cid}/networks", wait=400))
+        x.w.nads = [dict(metadata=dict(name="vlan20", namespace="prod"), spec=dict(config='{"plugins": [{"type": "bridge", "bridge": "br1", "vlan": 20}]}')), dict(metadata=dict(name="odd", namespace="prod"), spec=dict(config="[1"))]
+        o = admin(f"connections/{x.cid}/networks")
+        assert o["extra"]["known"] == ["br1"] and [(n["name"], n["vlan"]) for n in o["networks"]] == [("prod/odd", 0), ("prod/vlan20", 20)]
+        assert "Enter the name of a Linux bridge" in pl.refused(admin, x.cid, "net_create", name="made", on="prod", extra="a b")
+        pl.lan(admin, x.cid, "The namespace prod", vlan=30, extra="br1", busy="prod/vlan20")
+        x.w.nads = None
+
+
 def test_goes_wrong(admin, x):
     p = path(admin, x)
     x.w.cut = True

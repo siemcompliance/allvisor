@@ -117,19 +117,17 @@ The browser opens at `https://localhost:8701`. More in [Install](docs/install.md
 | Move a running VM | ✅ between ESXi hosts | Not from AllVisor |
 | High availability | ✅ | Use Proxmox's own |
 
-And, for now with the essentials:
+And on these, everything except the screen of the VMs, storage, migration and high availability, which are still to come:
 
-| | How it connects | See servers and VMs | Start, shut down, suspend, reset | Snapshots |
-|---|---|:---:|:---:|:---:|
-| vCenter | Its API. One connection shows all its hosts | ✅ | ✅ | ✅ |
-| Hyper-V | WinRM over HTTPS | ✅ | ✅ except in a failover cluster | ✅ |
-| XCP-ng and XenServer | Their API. One connection shows the whole pool | ✅ | ✅ | ✅ |
-| KVM (libvirt) | SSH, with the panel's key | ✅ | ✅ | ✅ with qcow2 disks |
-| Nutanix AHV | The v4 API of Prism Central | ✅ | ✅ without suspend | ✅ |
-| oVirt, OLVM and Red Hat Virtualization | The API of the engine | ✅ | ✅ | ✅ |
-| KubeVirt, OpenShift Virtualization and Harvester | The Kubernetes API, with a limited account | ✅ | ✅ | ✅ if the storage can |
-
-Not yet on these: creating and changing VMs, networks and storage, the screen of the VMs, migration and high availability.
+| | How it connects | Start, shut down, suspend, reset | Snapshots | Create and change VMs | Networks |
+|---|---|:---:|:---:|:---:|:---:|
+| vCenter | Its API. One connection shows all its hosts | ✅ | ✅ | ✅ | ✅ standard and distributed |
+| Hyper-V | WinRM over HTTPS | ✅ except in a failover cluster | ✅ | ✅ except in a failover cluster | ✅ |
+| XCP-ng and XenServer | Their API. One connection shows the whole pool | ✅ | ✅ | ✅ | ✅ |
+| KVM (libvirt) | SSH, with the panel's key | ✅ | ✅ with qcow2 disks | ✅ | ✅ |
+| Nutanix AHV | The v4 API of Prism Central | ✅ without suspend | ✅ | ✅ | ✅ |
+| oVirt, OLVM and Red Hat Virtualization | The API of the engine | ✅ | ✅ | ✅ | ✅ with a VLAN |
+| KubeVirt, OpenShift Virtualization and Harvester | The Kubernetes API, with a limited account | ✅ | ✅ if the storage can | ✅ | ✅ with Multus |
 
 A tick means that the function exists, not that it has been tested on real servers. Free editions of ESXi keep the limits set by their maker.
 
@@ -141,7 +139,7 @@ AllVisor is young. This is how far each part has been tested:
 |:---|:---|
 | **Used on real servers** | Reading a Proxmox VE 9. Preparing access to an ESXi host and reading it |
 | **Tested** | Accounts, passkeys and roles, PostgreSQL, OpenLDAP and the Docker image on x86-64. On Windows, starting the panel and signing in |
-| **Tested on the real thing, in a lab** | KVM and KubeVirt: reading, power and snapshots with real ones |
+| **Tested on the real thing, in a lab** | KVM and KubeVirt: reading, power, snapshots, and creating and changing VMs, with real ones. On KVM, networks too |
 | **Simulated servers only** | On ESXi and Proxmox, every change to VMs, networks and storage. Everything on vCenter, Hyper-V, XCP-ng, XenServer, Nutanix and oVirt. Migration, high availability, S3 buckets and what AI assistants ask for |
 | **Not yet verified** | Active Directory, starting with the computer as a service, and managing servers from Windows |
 

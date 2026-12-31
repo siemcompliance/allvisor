@@ -38,7 +38,7 @@ def _libvirt():
 
 pytestmark = pytest.mark.skipif(not os.path.exists("/usr/sbin/sshd") or not _libvirt(), reason="no libvirt lab")
 ODD_ONE = "a; b 'z $(id)"
-ODD = "odd; name \"q\" 'x' $(id) ñ"
+ODD = "odd; name 'x' $(id) ñ"       # with double quotes, AppArmor does not let libvirt start it
 
 
 @pytest.fixture(scope="module")
@@ -134,14 +134,14 @@ def test_shut_down_in_order(admin, lab, cid):
 def test_snapshots(admin, lab, cid):
     n = lab["names"]["web"]
     p = pl.vm(admin, cid, n)["path"]
-    r = pl.done(admin, cid, "snap_create", path=p, name="before update", description="it's a \"test\"; reboot")
+    r = pl.done(admin, cid, "snap_create", path=p, name="before-update", description="it's a \"test\"; reboot")
     assert "stopped while its memory" in " ".join(r["warnings"])
-    v("snapshot-create-as", n, "--name", ODD_ONE)       # another tool has fewer scruples
+    pl.done(admin, cid, "snap_create", path=p, name="second.2")
     s = pl.look(admin, cid, p)["snapshots"]
-    assert [(x["name"], x["memory"], x["level"], x["current"]) for x in s] == [("before update", True, 0, False), (ODD_ONE, True, 1, True)]
+    assert [(x["name"], x["memory"], x["level"], x["current"]) for x in s] == [("before-update", True, 0, False), ("second.2", True, 1, True)]
     assert s[0]["description"] == "it's a \"test\"; reboot" and abs(s[0]["when_text"] - time.time()) < 300
-    assert "already a snapshot" in pl.refused(admin, cid, "snap_create", path=p, name="before update")
-    assert "letters" in pl.refused(admin, cid, "snap_create", path=p, name="x; destroy")
+    assert "already a snapshot" in pl.refused(admin, cid, "snap_create", path=p, name="before-update")
+    assert "letters" in pl.refused(admin, cid, "snap_create", path=p, name="x; destroy") and "letters" in pl.refused(admin, cid, "snap_create", path=p, name="with spaces")
     pl.done(admin, cid, "vm_power_off", path=p)
     pl.done(admin, cid, "snap_revert", path=p, snapshot=s[1]["id"])
     assert v("domstate", n) == "running"         # it kept the memory
@@ -149,6 +149,9 @@ def test_snapshots(admin, lab, cid):
         pl.done(admin, cid, "snap_delete", path=p, snapshot=x["id"])
     assert not pl.look(admin, cid, p)["snapshots"] and v("domstate", n) == "running"
     pl.done(admin, cid, "vm_power_off", path=p)
+    v("snapshot-create-as", n, "--name", ODD_ONE)       # another tool has fewer scruples
+    for op in ("snap_revert", "snap_delete"):
+        pl.done(admin, cid, op, path=p, snapshot=ODD_ONE)
     pl.done(admin, cid, "snap_create", path=p, name="off", memory=True)
     s = pl.look(admin, cid, p)["snapshots"]
     assert not s[0]["memory"]
@@ -156,6 +159,11 @@ def test_snapshots(admin, lab, cid):
     assert "cut off first" in " ".join(pl.done(admin, cid, "snap_revert", path=p, snapshot="off")["warnings"])
     assert v("domstate", n) == "shut off"
     assert "qcow2" in pl.refused(admin, cid, "snap_create", path=pl.vm(admin, cid, lab["names"]["raw"])["path"], name="no")
+
+
+def test_networks(admin, cid):
+    pl.lan(admin, cid, "Only between", name="inside")
+    pl.lan(admin, cid, "Its own network", name="nat.1")
 
 
 def test_what_goes_wrong(admin, lab, cid):
@@ -171,10 +179,100 @@ def test_what_goes_wrong(admin, lab, cid):
     v("destroy", n)
     assert "no longer" in pl.refused(admin, cid, "vm_power_on", path="0" * 8 + "-0000-0000-0000-" + "0" * 12)
     assert "no longer" in pl.refused(admin, cid, "vm_power_on", path="x; reboot")
-    assert "not available" in pl.refused(admin, cid, "vm_delete", path=p)
-    for r in ("config", "vm-options"):
-        assert "not available" in str(admin(f"connections/{cid}/{r}", wait=400))
+    assert "not available" in str(admin(f"connections/{cid}/config", wait=400))
     assert "not available" in str(admin(f"connections/{cid}/console", dict(path=p), wait=400))
+
+
+def test_create_and_change(admin, lab, cid):
+    n, d = lab["pool"] + "-new", lab["d"]
+    net = lab["pool"]
+    open(d + "/n.xml", "w").write(f"<network><name>{net}</name><bridge name='{net[:12]}'/></network>")
+    v("net-define", d + "/n.xml")
+    v("net-start", net)
+    try:
+        o = admin(f"connections/{cid}/vm-options")
+        assert net in [x["name"] for x in o["networks"]] and lab["pool"] in [x["name"] for x in o["storages"]] and [d + "/boot.iso"] == [x["id"] for x in o["isos"] if x["id"].startswith(d)] and o["systems"] and not o["ready"]
+        what = dict(name=n, so="linux", firmware="efi", cpus=1, ram_mb=256, disk_gb=2, storage_name=lab["pool"], network=net, iso=d + "/boot.iso")
+        for k, bad, why in (("name", "x; reboot", "letters"), ("name", lab["names"]["web"], "already a VM"), ("cpus", 9999, "vCPUs"), ("ram_mb", 2**22, "memory"), ("disk_gb", 0, "disk size"), ("storage_name", "nope", "storage"), ("network", "nope", "network"), ("iso", "/etc/passwd", "ISO"), ("so", "dos", "operating system")):
+            assert why in pl.refused(admin, cid, "vm_create", **{**what, k: bad}), k
+        r = pl.done(admin, cid, "vm_create", **what)
+        assert "stays powered off" in " ".join(r["warnings"]) and v("domstate", n) == "shut off"
+        p = pl.vm(admin, cid, n)["path"]
+        e = pl.look(admin, cid, p)
+        assert (e["cpus"], e["ram_mb"], e["firmware"], e["cd"]["iso"]) == (1, 256, "efi", d + "/boot.iso") and [(x["key"], x["bytes"], x["file"]) for x in e["disks"]] == [("sda", 2 * 2**30, f"{d}/{n}.qcow2")] and [x["network"] for x in e["nics"]] == [net]
+        assert "already a VM" in pl.refused(admin, cid, "vm_create", **what)
+        for so in ("win10", "other"):         # libvirt accepts every kind
+            pl.done(admin, cid, "vm_create", **{**what, "name": f"{n}-{so}", "so": so, "firmware": "efi" if so == "win10" else "bios", "network": "", "iso": ""})
+            pl.done(admin, cid, "vm_delete", path=pl.vm(admin, cid, f"{n}-{so}")["path"])
+            assert not os.path.exists(f"{d}/{n}-{so}.qcow2")
+        # what fails halfway leaves nothing behind
+        a = pl.plan(admin, cid, "vm_create", **{**what, "name": n + "-late"})
+        v("net-destroy", net)
+        assert "Choose a network" in str(admin(f"changes/{a['id']}/apply", {}, wait=400))
+        v("net-start", net)
+        open(f"{d}/{n}-taken.qcow2", "w").write("somebody else's")
+        v("pool-refresh", lab["pool"])
+        r = pl.change(admin, cid, "vm_create", **{**what, "name": n + "-taken"})
+        assert r["state"] == "failed" and "exists" in r["output"] and open(f"{d}/{n}-taken.qcow2").read() == "somebody else's"
+
+        pl.done(admin, cid, "vm_edit", path=p, name=n + "2", cpus=2, ram_mb=512)
+        n += "2"
+        e = pl.look(admin, cid, p)
+        assert (e["name"], e["cpus"], e["ram_mb"]) == (n, 2, 512) and "not changed anything" in pl.refused(admin, cid, "vm_edit", path=p, name=n, cpus=2, ram_mb=512)
+        pl.done(admin, cid, "vm_edit", path=p, name=n, cpus=1, ram_mb=256)
+        pl.done(admin, cid, "disk_expand", path=p, key="sda", disk_gb=3)
+        assert "only grow" in pl.refused(admin, cid, "disk_expand", path=p, key="sda", disk_gb=3)
+        pl.done(admin, cid, "disk_add", path=p, disk_gb=1, storage_name=lab["pool"])
+        pl.done(admin, cid, "nic_add", path=p, network=net)
+        pl.done(admin, cid, "cd_set", path=p, iso="")
+        e = pl.look(admin, cid, p)
+        assert [(x["key"], x["bytes"] // 2**30) for x in e["disks"]] == [("sda", 3), ("sdb", 1)] and not e["cd"]["iso"] and len({x["mac"] for x in e["nics"]}) == 2
+        # running
+        pl.done(admin, cid, "cd_set", path=p, iso=d + "/boot.iso")
+        pl.done(admin, cid, "vm_power_on", path=p)
+        assert "Shut down" in pl.refused(admin, cid, "vm_edit", path=p, name=n, cpus=2, ram_mb=512) and "Shut down" in pl.refused(admin, cid, "vm_delete", path=p) and "Shut down" in pl.refused(admin, cid, "disk_remove", path=p, key="sdb")
+        pl.done(admin, cid, "disk_expand", path=p, key="sdb", disk_gb=2)
+        pl.done(admin, cid, "disk_add", path=p, disk_gb=1, storage_name=lab["pool"])
+        pl.done(admin, cid, "nic_add", path=p, network=net)
+        pl.done(admin, cid, "cd_set", path=p, iso="")
+        k = pl.look(admin, cid, p)["nics"][0]["key"]
+        assert "already on that network" in pl.refused(admin, cid, "nic_network", path=p, key=k, network=net)
+        open(d + "/n2.xml", "w").write(f"<network><name>{net}b</name><bridge name='{net[:11]}b'/></network>")
+        v("net-define", d + "/n2.xml")
+        v("net-start", net + "b")
+        pl.done(admin, cid, "nic_network", path=p, key=k, network=net + "b")
+        e = pl.look(admin, cid, p)
+        assert e["nics"][0]["network"] == net + "b" and f"network='{net}b'" in v("dumpxml", n, "--inactive")
+        pl.done(admin, cid, "vm_power_off", path=p)
+        e = pl.look(admin, cid, p)          # and it is all still there after powering it off
+        assert [(x["key"], x["bytes"] // 2**30) for x in e["disks"]] == [("sda", 3), ("sdb", 2), ("sdc", 1)] and [x["network"] for x in e["nics"]] == [net + "b", net, net]
+        pl.done(admin, cid, "nic_remove", path=p, key=e["nics"][1]["key"])
+        r = pl.done(admin, cid, "disk_remove", path=p, key="sdc")
+        assert "not deleted" in " ".join(r["warnings"]) and os.path.exists(e["disks"][2]["file"])
+        # another VM is built on its disk
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", e["disks"][1]["file"], d + "/child.qcow2"], check=True)
+        assert "on top of" in pl.refused(admin, cid, "vm_delete", path=p)
+        os.remove(d + "/child.qcow2")
+        v("attach-disk", lab["names"]["raw"], e["disks"][1]["file"], "vdz", "--config")
+        assert lab["names"]["raw"] in pl.refused(admin, cid, "vm_delete", path=p)
+        v("detach-disk", lab["names"]["raw"], "vdz", "--config")
+        # its memory was saved: what it had must not change
+        v("start", n)
+        v("managedsave", n)
+        assert "was saved" in pl.refused(admin, cid, "disk_expand", path=p, key="sda", disk_gb=9)
+        v("managedsave-remove", n)
+        pl.done(admin, cid, "snap_create", path=p, name="one")
+        r = pl.done(admin, cid, "vm_delete", path=p)
+        assert not [x for x in e["disks"][:2] if os.path.exists(x["file"])] and os.path.exists(e["disks"][2]["file"]) and os.path.exists(d + "/boot.iso")
+        assert n not in v("list", "--all", "--name") and n not in [x["name"] for x in pl.server(admin, cid)["inventory"]["vms"]]
+    finally:
+        for x in v("list", "--all", "--name").split():
+            if x.startswith(lab["pool"] + "-new"):
+                v("destroy", x, ok=False)
+                v("undefine", x, "--nvram", "--managed-save", "--snapshots-metadata", ok=False)
+        for x in (net, net + "b"):
+            v("net-destroy", x, ok=False)
+            v("net-undefine", x, ok=False)
 
 
 def test_goes_away(admin, lab, cid):

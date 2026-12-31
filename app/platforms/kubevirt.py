@@ -3,6 +3,7 @@
 The panel gets in with the token of a service account that can only do what it needs. One connection shows all the nodes that run VMs.
 """
 import calendar
+import json
 import re
 import time
 from contextlib import contextmanager
@@ -10,11 +11,16 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import quote
 
 from ..esxi_config import NotPossible
+from ..proxmox import NoAnswer
 from ..ssh import ConnectionFailure
+from . import lans, machines
 from .web import Line, Refused, follow
 
 NAME, PORT, TRANSPORT, NODES = "KubeVirt, OpenShift or Harvester", 6443, "tls", True
-OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete")
+OPS = ("vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "vm_power_off", "vm_reset", "snap_create", "snap_revert", "snap_delete", *machines.OPS, *lans.OPS)
+LIVE, VLAN = {"disk_expand"}, False
+VM_NAME, VM_NAME_HELP = r"[a-z0-9]([-a-z0-9]{0,55}[a-z0-9])?", "The name has up to 57 lowercase letters, numbers and hyphens, and starts and ends with a letter or a number."
+SYSTEMS = machines.LINUX_WINDOWS
 SNAPSHOT_MEMORY, SNAPSHOT_DESCRIPTION = "never", False
 SNAPSHOT_NAME, SNAPSHOT_HELP = r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?", "The name has up to 63 lowercase letters, numbers and hyphens, and starts and ends with a letter or a number."
 USER, USER_HELP = r"\*|[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?", "Enter the name of one namespace, or * for all of them."
@@ -41,10 +47,13 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata: {name: allvisor}
 rules:
-- {apiGroups: [""], resources: [nodes, persistentvolumeclaims], verbs: [get, list]}
+- {apiGroups: [""], resources: [nodes, namespaces], verbs: [get, list]}
+- {apiGroups: [""], resources: [persistentvolumeclaims], verbs: [get, list, create, patch, delete]}
+- {apiGroups: [cdi.kubevirt.io], resources: [datavolumes], verbs: [get, create, delete]}
 - {apiGroups: [storage.k8s.io], resources: [storageclasses], verbs: [get, list]}
-- {apiGroups: [k8s.cni.cncf.io], resources: [network-attachment-definitions], verbs: [get, list]}
-- {apiGroups: [kubevirt.io], resources: [virtualmachines, virtualmachineinstances], verbs: [get, list]}
+- {apiGroups: [k8s.cni.cncf.io], resources: [network-attachment-definitions], verbs: [get, list, create, delete]}
+- {apiGroups: [kubevirt.io], resources: [virtualmachineinstances], verbs: [get, list]}
+- {apiGroups: [kubevirt.io], resources: [virtualmachines], verbs: [get, list, create, patch, delete]}
 - {apiGroups: [subresources.kubevirt.io], resources: [virtualmachines/start, virtualmachines/stop, virtualmachines/restart, virtualmachineinstances/pause, virtualmachineinstances/unpause, virtualmachineinstances/reset], verbs: [update]}
 - {apiGroups: [subresources.kubevirt.io], resources: [virtualmachines/expand-spec], verbs: [get]}
 - {apiGroups: [snapshot.kubevirt.io], resources: [virtualmachinesnapshots, virtualmachinerestores], verbs: [get, list, create, delete]}
@@ -60,7 +69,7 @@ kubectl -n allvisor get secret allvisor -o go-template='{{.data.token | base64de
 
 
 def guide(key):
-    return dict(intro="Give the address of the Kubernetes API of the cluster, the same one that kubectl uses. This creates an account for the panel that can only look at the VMs, power them and take snapshots. The last line shows its token. On OpenShift, oc works like kubectl.", command=MANIFEST,
+    return dict(intro="Give the address of the Kubernetes API of the cluster, the same one that kubectl uses. This creates an account for the panel that can only manage VMs, their volumes and their snapshots. The last line shows its token. On OpenShift, oc works like kubectl.", command=MANIFEST,
                 notes=["To take the access away, delete the namespace allvisor.", "Snapshots need a storage whose driver can take them.", "The token is stored encrypted on this computer."],
                 where="From where you use kubectl, run: openssl s_client -connect ADDRESS:6443 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256. Do it on a network you trust.", user="*", user_label="Namespace", user_help="One namespace, or * for all of them.", secret_label="Token")
 
@@ -69,7 +78,7 @@ def _reason(status, j):
     if status == 401:
         return "It rejected the token."
     m = str(j.get("message") or "")
-    return "The panel's account has no permission for this: " + m if status == 403 else m
+    return "The panel's account has no permission for this: " + m if status == 403 and "cannot " in m else m       # the cluster also says 403 when something does not fit its rules
 
 
 class _Session:
@@ -99,7 +108,7 @@ class _Session:
             raise
 
     def order(self, method, path, data=None):
-        return self.line.json(method, path, data, {**self.head, "Accept": "application/json, */*"}, order=True, reason=_reason)[0]       # its orders to VMs do not answer in JSON
+        return self.line.json(method, path, data, {**self.head, "Accept": "application/json, */*", **({"Content-Type": "application/merge-patch+json"} if method == "PATCH" else {})}, order=True, reason=_reason)[0]       # its orders to VMs do not answer in JSON
 
 
 @contextmanager
@@ -254,6 +263,7 @@ def _of(x, name):
 def read(conn, secret, path):
     with session(conn, secret) as s:
         v, i, ns, n = _find(s, path)
+        written = v["spec"]
         if not i and v["spec"].get("instancetype"):       # powered off, what it is comes from its instance type
             try:
                 v = dict(v, spec=s.get(f"{SUB}/namespaces/{ns}/virtualmachines/{n}/expand-spec")["spec"])
@@ -275,7 +285,7 @@ def read(conn, secret, path):
         if d.get("cdrom"):
             cd = cd or dict(key=d["name"], iso=text)
         else:
-            disks.append(dict(key=d["name"], file=text, path=_claim(y) or d["name"], bytes=_amount(((c.get("status") or {}).get("capacity") or {}).get("storage")), rdm=False, cd=False, set=True))
+            disks.append(dict(key=d["name"], file=text, path=_claim(y) or d["name"], _claim=_claim(y), _bound=(c.get("status") or {}).get("phase") != "Pending", bytes=_amount(((c.get("status") or {}).get("capacity") or {}).get("storage") or (((c.get("spec") or {}).get("resources") or {}).get("requests") or {}).get("storage")), rdm=False, cd=False, set=True))
     seen, nets = {x.get("name"): x for x in ((i or {}).get("status") or {}).get("interfaces") or []}, _nets(spec, ns)
     for x in ((spec.get("domain") or {}).get("devices") or {}).get("interfaces") or []:
         nics.append(dict(key=x["name"], network=nets.get(x["name"], ""), vlan=0, model=x.get("model") or "virtio", mac=x.get("macAddress") or (seen.get(x["name"]) or {}).get("mac", "")))
@@ -287,13 +297,275 @@ def read(conn, secret, path):
                 tools=any(c["type"] == "AgentConnected" and c["status"] == "True" for c in info.get("conditions") or []), ip=sorted({a for x in info.get("interfaces") or [] for a in x.get("ipAddresses") or [x.get("ipAddress")] if a and not a.startswith("fe80")}), disks=disks, nics=nics, cd=cd,
                 snapshots=[dict(id=x["metadata"]["name"], name=x["metadata"]["name"], description="" if (x.get("status") or {}).get("readyToUse") else ((x.get("status") or {}).get("error") or {}).get("message") or "It is not ready.", when_text=_seconds((x.get("status") or {}).get("creationTime") or x["metadata"].get("creationTimestamp")), memory=False, level=0, parent=None, current=False,
                                 _ready=bool((x.get("status") or {}).get("readyToUse"))) for x in sorted(snaps, key=lambda x: x["metadata"].get("creationTimestamp", ""))],
-                locked=busy or (f"{status}. {_why(v, i)}".strip() if status in STUCK else ""), _busy=busy, _raw=status, _grace=spec.get("terminationGracePeriodSeconds", 30), _snapshots=bool(api), _cannot=[x["name"] for x in st.get("volumeSnapshotStatuses") or [] if not x.get("enabled") and x["name"] in [d["name"] for d, y in _data(spec) if _claim(y)]], _strategy=st.get("runStrategy") or v["spec"].get("runStrategy") or "")
+                locked=busy or (f"{status}. {_why(v, i)}".strip() if status in STUCK else ""), _busy=busy, _raw=status, _grace=spec.get("terminationGracePeriodSeconds", 30), _snapshots=bool(api), _cannot=[x["name"] for x in st.get("volumeSnapshotStatuses") or [] if not x.get("enabled") and x["name"] in [d["name"] for d, y in _data(spec) if _claim(y)]], _template=(written.get("template") or {}).get("spec") or {}, _version=v["metadata"].get("resourceVersion"), _type=bool(written.get("instancetype")), _made_with_it=[x["metadata"]["name"] for x in written.get("dataVolumeTemplates") or []], _place=ns, _strategy=st.get("runStrategy") or v["spec"].get("runStrategy") or "")
 
 
-def order(e, op, d):
+# ---------- creating and changing VMs ----------
+CORE, CDI = "/api/v1", "/apis/cdi.kubevirt.io/v1beta1"
+POD = "Pod network"
+
+
+def _spaces(s):
+    """The namespaces where VMs can go. The ones that already have some, first."""
+    if s.only:
+        return [s.only]
+    used = {x["metadata"]["namespace"] for x in s.list(KV, "virtualmachines")}
+    l = {x["metadata"]["name"] for x in s.optional(CORE, "namespaces", False) if not re.match(r"(kube|openshift|cattle|harvester|longhorn|kubevirt|cdi|fleet|cert-manager)(-|$)", x["metadata"]["name"]) and x["metadata"]["name"] != "allvisor"}
+    if not l | used:
+        raise NotPossible("There is no namespace for VMs. Create one with kubectl create namespace NAME.")
+    return sorted(l | used, key=lambda x: (x not in used, x))
+
+
+def options(conn, secret, node=""):
+    """node: a namespace. If it is something else, like a machine, the first one."""
+    with session(conn, secret) as s:
+        spaces = _spaces(s)
+        ns = node if node in spaces else spaces[0]
+        nodes, classes = s.optional(CORE, "nodes", False), s.optional("/apis/storage.k8s.io/v1", "storageclasses", False)
+        nads = [_key(x) for x in s.optional("/apis/k8s.cni.cncf.io/v1", "network-attachment-definitions") if x["metadata"]["namespace"] in (ns, "default")]
+        claims = s.list(f"{CORE}/namespaces/{ns}", "persistentvolumeclaims", False)
+        groups = {g["name"] for g in s.get("/apis").get("groups") or []}
+    can = [n for n in nodes if (n["metadata"].get("labels") or {}).get("kubevirt.io/schedulable") == "true"]
+    first = lambda c: (c["metadata"].get("annotations") or {}).get("storageclass.kubernetes.io/is-default-class") != "true"
+    return dict(nodes=sorted(spaces), node=ns, node_label="Namespace", networks=[dict(name=POD)] + [dict(name=x) for x in sorted(nads)], storages=[dict(name=c["metadata"]["name"], type=c.get("provisioner", ""), free_space=0, total=0, grows=bool(c.get("allowVolumeExpansion"))) for c in sorted(classes, key=lambda c: (first(c), c["metadata"]["name"]))],
+                isos=[dict(id=c["metadata"]["name"], name=c["metadata"]["name"]) for c in claims if re.search(r"(^|[-.])iso($|[-.])", c["metadata"]["name"])], iso_help="They are the volumes (PVC) of the namespace with \"iso\" in their name, like debian-13-iso.",
+                threads=max((_amount(n["status"]["capacity"].get("cpu")) for n in can), default=0), ram_mb=max((_amount(n["status"]["capacity"].get("memory")) for n in can), default=0) // 2**20, importer="cdi.kubevirt.io" in groups, claims=[c["metadata"]["name"] for c in claims])
+
+
+def _free(o, name):
+    """Volumes stay when a disk is taken out of a VM, and some when it goes back to a snapshot."""
+    return next(x for x in [name] + [f"{name}-{k}" for k in range(2, 999)] if x not in o["claims"])
+
+
+def _new_nic(name, net, model):
+    pod = net == POD
+    return {"name": name, "model": model, **({"masquerade": {}} if pod else {"bridge": {}})}, {"name": name, **({"pod": {}} if pod else {"multus": {"networkName": net}})}
+
+
+def _configure(e, op, d, o):
+    """-> (text, what to do, equivalent command). What changes of the VM is its template, which it follows the next time it starts."""
+    if op == "vm_create":
+        ns, n, win = d["node"], d["name"], d["so"].startswith("win")
+        claim = _free(o, f"{n}-disk0")
+        disks, vols = [dict(name="disk0", bootOrder=1, disk=dict(bus="sata" if win else "virtio"))], [dict(name="disk0", persistentVolumeClaim=dict(claimName=claim))]
+        if d["iso"]:
+            disks.append(dict(name="cd", bootOrder=2, cdrom=dict(bus="sata")))
+            vols.append(dict(name="cd", persistentVolumeClaim=dict(claimName=d["iso"]["id"], readOnly=True)))
+        nic, net = _new_nic("nic0", d["network"]["name"], "e1000e" if win else "virtio") if d["network"] else (None, None)
+        dev = dict(disks=disks, interfaces=[nic] if nic else [], **({"autoattachPodInterface": False} if not nic else {}), **({"tpm": {"persistent": True}} if d["so"] == "win11" else {}), **({"inputs": [dict(type="tablet", bus="usb", name="tablet")]} if win else {}))
+        spec = dict(runStrategy="Halted", template=dict(metadata=dict(labels={"kubevirt.io/vm": n}), spec=dict(domain=dict(cpu=dict(sockets=d["cpus"], cores=1, threads=1), memory=dict(guest=f"{d['ram_mb']}Mi"), machine=dict(type="q35"), firmware=dict(bootloader=dict(efi=dict(secureBoot=d["so"] == "win11")) if d["efi"] else dict(bios={})), devices=dev,
+                    **({"clock": {"timer": {"hyperv": {}}}, "features": {"hyperv": {"relaxed": {}, "vapic": {}, "spinlocks": {"spinlocks": 8191}}, **({"smm": {"enabled": True}} if d["so"] == "win11" else {})}} if win else {})), networks=[net] if net else [], volumes=vols, terminationGracePeriodSeconds=180)))
+        return f"Create it in {ns}, with a {d['disk_gb']} GB disk of the class {d['storage']['name']}", dict(do="create", ns=ns, name=n, spec=spec, disk=dict(name=claim, gb=d["disk_gb"], storage=d["storage"]["name"], importer=o["importer"])), f"kubectl create -n {ns} -f -   # a PersistentVolumeClaim and a VirtualMachine"
+    ns, _, n = e["path"].partition("/")
+    t, nic, disk = e["_template"], d.get("nic"), d.get("disk")
+    dev, domain = t.get("domain", {}).get("devices") or {}, t.get("domain") or {}
+    show = f"kubectl patch vm {n} -n {ns} --type merge -p …"
+    if op == "vm_edit":
+        if "name" in d:
+            raise NotPossible("In Kubernetes the name of a VM cannot be changed.")
+        if e["_type"]:
+            raise NotPossible("The processors and the memory of this VM come from its instance type. Choose another one with virtctl or in the console of your platform.")
+        x = {}
+        if "cpus" in d:
+            k = (domain.get("cpu") or {}).get("cores") or 1, (domain.get("cpu") or {}).get("threads") or 1
+            x["cpu"] = dict(sockets=d["cpus"] // (k[0] * k[1]), cores=k[0], threads=k[1]) if d["cpus"] % (k[0] * k[1]) == 0 else dict(sockets=d["cpus"], cores=1, threads=1)
+        if "ram_mb" in d:
+            x["memory"] = dict(guest=f"{d['ram_mb']}Mi")
+            if (domain.get("resources") or {}).get("requests", {}).get("memory") or (domain.get("resources") or {}).get("limits", {}).get("memory"):      # what is reserved for it follows
+                x["resources"] = {a: {"memory": f"{d['ram_mb']}Mi" if a == "requests" else f"{d['ram_mb'] + 512}Mi"} for a in ("requests", "limits") if (domain["resources"].get(a) or {}).get("memory")}
+        return "Save the configuration", dict(do="patch", domain=x), show
+    if op in ("nic_add", "nic_network", "nic_remove"):
+        i, nets = list(dev.get("interfaces") or []), list(t.get("networks") or [])
+        if op != "nic_remove" and d["network"]["name"] == POD and any("pod" in x and x["name"] != (nic or {}).get("key") for x in nets):
+            raise NotPossible("A VM can only have one adapter on the pod network.")
+        if op == "nic_add":
+            name = next(f"nic{k}" for k in range(99) if f"nic{k}" not in [x["name"] for x in nets])
+            a, b = _new_nic(name, d["network"]["name"], i[0].get("model") or "virtio" if i else "virtio")
+            i, nets, text = i + [a], nets + [b], f"Add {name}, on {d['network']['name']}"
+        elif op == "nic_network":
+            old = next((x for x in i if x["name"] == nic["key"]), {})
+            a, b = _new_nic(nic["key"], d["network"]["name"], old.get("model") or "virtio")
+            a |= {k: old[k] for k in ("macAddress", "bootOrder", "pciAddress") if k in old}
+            i, nets, text = [a if x["name"] == nic["key"] else x for x in i], [b if x["name"] == nic["key"] else x for x in nets], f"Move {nic['key']} to {d['network']['name']}"
+        else:
+            i, nets, text = [x for x in i if x["name"] != nic["key"]], [x for x in nets if x["name"] != nic["key"]], f"Remove {nic['key']}, which is on {nic['network']}"
+        return text, dict(do="patch", domain=dict(devices=dict(interfaces=i, **({} if i else {"autoattachPodInterface": False}))), more=dict(networks=nets)), show
+    disks, vols = list(dev.get("disks") or []), list(t.get("volumes") or [])
+    names = [x["name"] for x in vols] + [x["name"] for x in disks]
+    if op == "disk_add":
+        k = next(k for k in range(1, 99) if f"disk{k}" not in names)
+        claim = _free(o, f"{n}-disk{k}")
+        bus = next(((x.get("disk") or {}).get("bus") for x in disks if (x.get("disk") or {}).get("bus")), "virtio")
+        return f"Create disk{k}, {d['disk_gb']} GB, of the class {d['storage']['name']}", dict(do="patch", disk=dict(name=claim, gb=d["disk_gb"], storage=d["storage"]["name"], importer=o["importer"]), domain=dict(devices=dict(disks=disks + [dict(name=f"disk{k}", disk=dict(bus=bus))])), more=dict(volumes=vols + [dict(name=f"disk{k}", persistentVolumeClaim=dict(claimName=claim))])), f"kubectl create -n {ns} -f -   # a PersistentVolumeClaim, and then: {show}"
+    if op == "disk_expand":
+        if not disk["_claim"]:
+            raise NotPossible("That disk is not on a volume of the cluster, so it cannot be expanded.")
+        if not disk["_bound"]:
+            raise NotPossible("The storage has not made that volume yet: it does it when the VM starts for the first time. Expand it after that.")
+        return f"Expand the volume {disk['_claim']}", dict(do="grow", claim=disk["_claim"], gb=d["disk_gb"]), f"kubectl patch pvc {disk['_claim']} -n {ns} -p '{{\"spec\":{{\"resources\":{{\"requests\":{{\"storage\":\"{d['disk_gb']}Gi\"}}}}}}}}'"
+    if op == "disk_remove":
+        k, own = disk["key"], disk["_claim"] in e["_made_with_it"]
+        return f"Disconnect {k}", dict(do="patch", domain=dict(devices=dict(disks=[x for x in disks if x["name"] != k])), more=dict(volumes=[x for x in vols if x["name"] != k]), without=disk["_claim"] if own else ""), show
+    if op == "cd_set":
+        old = e["cd"]["key"] if e["cd"] else None
+        place = next((k for k, x in enumerate(disks) if x["name"] == old), len(disks))
+        was = disks[place] if old else dict(name="cd", cdrom=dict(bus="sata"))
+        disks, vols = [x for x in disks if x["name"] != old], [x for x in vols if x["name"] != old]
+        if d["iso"]:
+            disks.insert(place, was)
+            vols.append(dict(name=was["name"], persistentVolumeClaim=dict(claimName=d["iso"]["id"], readOnly=True)))
+        return f"Connect {d['iso']['name']}" if d["iso"] else "Take the CD out", dict(do="patch", domain=dict(devices=dict(disks=disks)), more=dict(volumes=vols)), show
+    return "Delete the VM, its snapshots and its volumes", dict(do="delete"), f"kubectl delete vm {n} -n {ns}   # and its snapshots and volumes"
+
+
+def _volume(s, ns, x):
+    """With CDI installed, it chooses how the storage is best used. Without it, the most common way."""
+    size = dict(resources=dict(requests=dict(storage=f"{x['gb']}Gi")), storageClassName=x["storage"])
+    if x["importer"]:
+        s.order("POST", f"{CDI}/namespaces/{ns}/datavolumes", dict(apiVersion=CDI[6:], kind="DataVolume", metadata=dict(name=x["name"], namespace=ns, annotations={"cdi.kubevirt.io/storage.bind.immediate.requested": "true"}), spec=dict(source=dict(blank={}), storage=size)))
+    else:
+        s.order("POST", f"{CORE}/namespaces/{ns}/persistentvolumeclaims", dict(apiVersion="v1", kind="PersistentVolumeClaim", metadata=dict(name=x["name"], namespace=ns), spec=dict(size, accessModes=["ReadWriteOnce"])))
+
+
+def _no_volume(s, ns, name):
+    for at in (f"{CDI}/namespaces/{ns}/datavolumes/{name}", f"{CORE}/namespaces/{ns}/persistentvolumeclaims/{name}"):       # the first one takes the second one with it
+        try:
+            if _get(s, at) is not None:
+                s.order("DELETE", at)
+        except Refused as e:
+            if e.status not in (403, 404) or "/persistentvolumeclaims/" in at and e.status == 403:
+                raise
+
+
+@contextmanager
+def _with_volume(s, ns, x):
+    """A new volume, that goes away if what comes next is refused."""
+    if x:
+        _volume(s, ns, x)
+    try:
+        yield
+    except (ConnectionFailure, NotPossible) as e:
+        if x and not isinstance(e, NoAnswer):
+            try:
+                _no_volume(s, ns, x["name"])
+            except ConnectionFailure as y:
+                raise ConnectionFailure(f"{e} The new volume {x['name']} could not be deleted: {y}")
+        raise
+
+
+def _belongs(s, v, ns, n):
+    """The volumes that go away with a VM. -> (those, the ones that somebody else uses)"""
+    mine = {c for _, y in _disks(_spec(v, None)) if (c := _claim(y))} - {c for d, y in _disks(_spec(v, None)) if d.get("cdrom") and (c := _claim(y))}
+    others = {c for x in s.list(f"{KV}/namespaces/{ns}", "virtualmachines", False) if x["metadata"]["name"] != n for _, y in _disks(_spec(x, None)) if (c := _claim(y))}
+    return sorted(mine - others), sorted(mine & others)
+
+
+def deleting(conn, secret, e):
+    with session(conn, secret) as s:
+        v, _, ns, n = _find(s, e["path"])
+        left = _belongs(s, v, ns, n)[1]
+    return [f"These volumes are also used by other VMs, so they are not deleted: {', '.join(left)}."] if left else []
+
+
+def _change(s, o, limit):
+    if o["do"] == "create":
+        with _with_volume(s, o["ns"], o["disk"]):
+            s.order("POST", f"{KV}/namespaces/{o['ns']}/virtualmachines", dict(apiVersion=KV[6:], kind="VirtualMachine", metadata=dict(name=o["name"], namespace=o["ns"]), spec=o["spec"]))
+        try:
+            follow(lambda: True if ((_get(s, f"{KV}/namespaces/{o['ns']}/virtualmachines/{o['name']}") or {}).get("status") or {}).get("printableStatus") in STATE else None, 30, "")       # until it has a state, nothing can be done with it
+        except NoAnswer:
+            pass
+        return ""
+    v, i, ns, n = _find(s, o["vm"])
+    if v["metadata"]["uid"] != o["uid"]:
+        raise NotPossible("That VM is no longer the one it was. Press \"Refresh\".")
+    at = f"{KV}/namespaces/{ns}/virtualmachines/{n}"
+    if o["do"] == "grow":
+        c = f"{CORE}/namespaces/{ns}/persistentvolumeclaims/{o['claim']}"
+        s.order("PATCH", c, dict(spec=dict(resources=dict(requests=dict(storage=f"{o['gb']}Gi")))))
+
+        def grown():
+            x = s.get(c)["status"]
+            return True if _amount((x.get("capacity") or {}).get("storage")) >= o["gb"] * 2**30 or any(y["type"] == "FileSystemResizePending" for y in x.get("conditions") or []) else None
+        follow(grown, min(limit, 600), "The storage has not expanded the volume in time. The cluster goes on trying.")
+        return ""
+    if i or _state(v) != "powered_off":
+        raise NotPossible("The VM is no longer powered off. Nothing was done.")
+    if o["do"] == "patch":
+        spec = dict(template=dict(spec=dict(**(o.get("more") or {}), domain=o["domain"])))
+        if o.get("without"):       # or the cluster would make it again
+            spec["dataVolumeTemplates"] = [x for x in v["spec"].get("dataVolumeTemplates") or [] if x["metadata"]["name"] != o["without"]]
+        with _with_volume(s, ns, o.get("disk")):
+            s.order("PATCH", at, dict(metadata=dict(resourceVersion=o["version"]), spec=spec))       # only if nobody has changed it since it was read
+        return ""
+    volumes, api = _belongs(s, v, ns, n)[0], _snapshot_api(s)
+    for x in s.optional(f"{api}/namespaces/{ns}", "virtualmachinesnapshots", False) if api else []:
+        if _of(x, n):
+            s.order("DELETE", f"{api}/namespaces/{ns}/virtualmachinesnapshots/{x['metadata']['name']}")
+    s.order("DELETE", at)
+    follow(lambda: True if _get(s, at) is None else None, limit, "Deleting it has not finished in time. The cluster goes on with it.")
+    left = []
+    for x in volumes:
+        try:
+            _no_volume(s, ns, x)
+        except ConnectionFailure:
+            left.append(x)
+    return f"The VM was deleted, but these volumes could not be: {', '.join(left)}." if left else ""
+
+
+# ---------- networks ----------
+NADS = "/apis/k8s.cni.cncf.io/v1"
+
+
+def _cni(x):
+    """What a network says of itself: it is JSON inside the YAML."""
+    try:
+        j = json.loads((x.get("spec") or {}).get("config") or "{}")
+        return next((p for p in j.get("plugins") or [] if isinstance(p, dict)), j) if isinstance(j, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def networks(conn, secret):
+    with session(conn, secret) as s:
+        groups = {g["name"] for g in s.get("/apis").get("groups") or []}
+        if "k8s.cni.cncf.io" not in groups:
+            raise NotPossible("This cluster does not have Multus, so its VMs can only be on the pod network.")
+        spaces, l = _spaces(s), s.list(NADS, "network-attachment-definitions")
+    c = {_key(x): _cni(x) for x in l}
+    bridges = sorted({x["bridge"] for x in c.values() if isinstance(x.get("bridge"), str) and x["bridge"]})
+    return dict(on=[dict(id=x, name=f"The namespace {x}", vlan=True, _type="cnv-bridge" if "config.openshift.io" in groups else "bridge") for x in spaces], networks=[dict(id=k, name=k, vlan=int(x["vlan"]) if str(x.get("vlan") or "").isdigit() else 0, on=" ".join(str(x[y]) for y in ("type", "bridge") if x.get(y)), keep="") for k, x in c.items()],
+                name=(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?", SNAPSHOT_HELP), extra=dict(name="extra", label="Bridge of the nodes", like=r"[A-Za-z0-9._-]{1,15}", help="Enter the name of a Linux bridge that all the nodes have, like br1 (up to 15 characters).", known=bridges), note="The bridge has to exist already on the nodes that run VMs, over one of their NICs. On OpenShift it is made with the NMState operator.")
+
+
+def network_order(op, d):
+    if op == "net_delete":
+        ns, _, n = d["network"]["id"].partition("/")
+        return "Delete it", dict(at=d["network"]["id"]), f"kubectl delete network-attachment-definition {n} -n {ns}", []
+    ns, c = d["on"]["id"], {"cniVersion": "0.3.1", "name": d["name"], "type": d["on"]["_type"], "bridge": d["extra"], "ipam": {}, **({"vlan": d["vlan"]} if d["vlan"] else {})}
+    return f"Create it in {ns}, on the bridge {d['extra']}" + (f", with the VLAN {d['vlan']}" if d["vlan"] else ""), dict(at=f"{ns}/{d['name']}", config=c), f"kubectl create -n {ns} -f -   # a NetworkAttachmentDefinition", ["The cluster does not check that the bridge exists. A VM on a node without it does not start.", "Only the VMs of that namespace can use it."]
+
+
+def network_perform(conn, secret, o, limit):
+    ns, _, n = o["at"].partition("/")
+    with session(conn, secret) as s:
+        at = f"{NADS}/namespaces/{ns}/network-attachment-definitions"
+        if o["lan"] == "net_delete":
+            s.order("DELETE", f"{at}/{n}")
+        else:
+            s.order("POST", at, dict(apiVersion=NADS[6:], kind="NetworkAttachmentDefinition", metadata=dict(name=n, namespace=ns), spec=dict(config=json.dumps(o["config"]))))
+    return ""
+
+
+def order(e, op, d, o=None):
+    if op == "vm_create":
+        return _configure(None, op, d, o)
     s, (ns, _, n) = d.get("snapshot") or {}, e["path"].partition("/")
     if e["_busy"]:
         raise NotPossible(f"The cluster is doing something else with this VM ({e['_busy']}). Wait for it to finish.")
+    if op in machines.OPS:
+        text, x, show = _configure(e, op, d, o)
+        return text, dict(x, vm=e["path"], uid=e["uid"], version=e["_version"]), show
     if op.startswith("snap") and not e["_snapshots"]:
         raise NotPossible("This cluster does not have the snapshots of KubeVirt turned on.")
     if op == "snap_create" and e["_cannot"]:
@@ -314,6 +586,13 @@ def order(e, op, d):
 
 
 def remarks(e, op, d):
+    if op == "vm_create":
+        yield "Its disk is a volume of the cluster, which some storages only make when the VM starts for the first time."
+        return
+    if op == "disk_remove" and d["disk"]["_claim"]:
+        yield f"The data is not deleted: it stays in the volume {d['disk']['_claim']}." + (" But that volume was made together with the VM, so it is deleted with it." if d["disk"]["_claim"] in e["_made_with_it"] else "")
+    if op == "disk_expand":
+        yield "The storage has to allow it. The VM sees the new size after it is powered off and on, if this KubeVirt has the function ExpandDisks turned on or the volume is of the block kind."
     if op in ("vm_shutdown", "vm_reboot"):
         yield f"KubeVirt gives the system {e['_grace']} seconds to shut down. After that it cuts its power."
     if op == "vm_power_off":
@@ -328,6 +607,8 @@ def remarks(e, op, d):
 
 def perform(conn, secret, o, limit):
     with session(conn, secret) as s:
+        if o["do"] == "create" or "version" in o:
+            return _change(s, o, limit)
         v, i, ns, n = _find(s, o["vm"])
         if v["metadata"]["uid"] != o["uid"]:
             raise NotPossible("That VM is no longer the one it was. Press \"Refresh\".")
@@ -356,7 +637,7 @@ def perform(conn, secret, o, limit):
             running()
         elif do in ("stop", "kill"):
             s.order("PUT", vm + "/stop", {} if do == "stop" else dict(gracePeriod=0))
-            follow(lambda: True if now() == "Stopped" else None, limit if do == "kill" else max(limit, o["grace"] + 120), late)
+            follow(lambda: True if now() == "Stopped" else None, max(limit, o["grace"] + 120), late)
         elif do == "reset" and any(x["name"] == "virtualmachineinstances/reset" for x in s.get(SUB).get("resources") or []):
             s.order("PUT", vmi + "/reset")
         elif do in ("restart", "reset"):       # the oldest versions do not have a reset

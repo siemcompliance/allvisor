@@ -28,13 +28,13 @@ The form tells you what to do on the server. The panel changes nothing there to 
 |---|---|
 | vCenter | Version 6.7 or newer. Nothing to install. A user such as `administrator@vsphere.local`, or one with the permissions you choose |
 | Hyper-V | WinRM over HTTPS, port 5986. The form gives you the PowerShell commands that turn it on, with a certificate made there. An administrator, or a user in Hyper-V Administrators and Remote Management Users |
-| XCP-ng, XenServer | Nothing. Give the address of the master of the pool, and `root` or a user with the role VM Power Admin or higher |
+| XCP-ng, XenServer | Nothing. Give the address of the master of the pool, and `root` or a user with the role Pool Operator or higher. VM Power Admin is enough without creating or deleting networks |
 | KVM | `virsh` on the server, and the panel's key in the SSH keys of `root` or of a user in the `libvirt` group. The form gives you the command |
 | Nutanix AHV | The address of Prism Central, version 2024.3 or newer. Not the one of Prism Element |
 | oVirt, OLVM, Red Hat Virtualization | The address of the engine, and a user with its domain, such as `admin@internal` |
 | KubeVirt, OpenShift, Harvester | The address of the Kubernetes API and a token. The form gives you the `kubectl` command that creates an account with only the permissions it needs |
 
-What they can do for now: see the servers and their VMs, start, shut down, suspend and reset VMs, and take, revert to and delete snapshots. Good to know:
+What they can do for now: see the servers and their VMs, start, shut down, suspend and reset them, snapshots, create, change and delete VMs, and create and delete networks for them. Good to know:
 
 - **The same VM on two servers**, as with a replica or a copy: the panel does not start it if the other server is running it, nor if the other one does not respond. It only knows about the servers that are in the panel.
 - **vCenter and ESXi:** add each host only once, through its vCenter or on its own. The panel does not compare one with the other.
@@ -44,6 +44,12 @@ What they can do for now: see the servers and their VMs, start, shut down, suspe
 - **Going back to a snapshot** needs the VM powered off on Nutanix, oVirt and KubeVirt. oVirt also deletes the snapshots taken after it.
 - **Nutanix:** its recovery points are the snapshots here. One that also keeps other VMs is not deleted from the panel.
 - **KubeVirt:** it gives the system some seconds to shut down, a setting of each VM, and then cuts its power. A suspended VM keeps its memory in the node, not on disk.
+- **Creating a VM** asks for the same as on the others: system, processors, memory, disk, network and an ISO that is already on the server. It stays powered off. On vCenter it goes to the host you choose; on Nutanix and oVirt, to a cluster; on KubeVirt, to a namespace.
+- **Changing a VM that is running:** the panel only offers what that platform can do without stopping it. The rest needs it powered off.
+- **Removing a disk** leaves its data where it was, except on Nutanix, which deletes it. The review says so, and there the panel asks for the name of the VM.
+- **Deleting a VM** deletes its disks and snapshots for ever. Disks that are shared, physical or used by another VM are not deleted, and the review says which ones.
+- **Networks** are in the tab of that name of each server. The panel does not delete one that has VMs or that the server uses itself. On Hyper-V it only offers the network cards that Windows does not use, so as not to cut the server off. On KVM and KubeVirt, a network of your own switch needs a bridge that is already made on the server or the nodes.
+- **KubeVirt accounts made with an older AllVisor** can only see VMs, power them and take snapshots. To create VMs, run the command of the form again: the token stays the same.
 - **If you change the password** on the server, use **Change the password** in Connections.
 - **When you remove a KVM server**, delete the panel's key from it. Its line ends in `allvisor`.
 

@@ -12,12 +12,12 @@ Almost everything that changes a server has been tested only against simulated s
 | Reading a Proxmox VE 9 | Used on a real one |
 | Preparing access and reading an ESXi host | Used on a real one |
 | Networks, storage, NICs, VMs, snapshots and screen, on ESXi and Proxmox | Simulated servers only |
-| KVM: reading, power and snapshots | Tested with a real libvirt 10 and QEMU 8.2, over SSH as root, without hardware acceleration. Not tested: other versions, a user in the `libvirt` group, VMs in Ceph, LVM or iSCSI |
-| Hyper-V: reading, power and snapshots | Simulated. The sign-in is real NTLM and the scripts run in PowerShell 7, but against a stand-in for Microsoft's module. **Not yet verified:** a real Windows Server, Windows PowerShell 5.1, domain accounts, and the state a VM is left in after reverting |
-| XCP-ng and XenServer: reading, power and snapshots | Simulated API, with the rules of its published source code. **Not yet verified** on a real server or pool |
-| vCenter: reading, power and snapshots | Against vcsim, the simulator of VMware's govmomi project. **Not yet verified** on a real vCenter |
-| KubeVirt: reading, power and snapshots | Tested with a real KubeVirt 1.6 on Kubernetes 1.32 (k3s), with one node, emulated VMs and the CSI hostpath driver. The account was made with the command of the form. **Not yet verified:** OpenShift, Harvester, several nodes |
-| Nutanix and oVirt: reading, power and snapshots | Simulated APIs, written from their published definitions. **Not yet verified** on real ones |
+| KVM: reading, power, snapshots, creating and changing VMs, and networks | Tested with a real libvirt 10 and QEMU 8.2, and on every change of the code with libvirt 12, over SSH as root, without hardware acceleration. Not tested: other versions, a user in the `libvirt` group, VMs in Ceph, LVM or iSCSI |
+| Hyper-V: reading, power, snapshots, creating and changing VMs, and networks | Simulated. The sign-in is real NTLM and the scripts run in PowerShell 7, but against a stand-in for Microsoft's module. **Not yet verified:** a real Windows Server, Windows PowerShell 5.1, domain accounts, the state a VM is left in after reverting, and creating a switch on a real network card |
+| XCP-ng and XenServer: reading, power, snapshots, creating and changing VMs, and networks | Simulated API, with the rules of its published source code. **Not yet verified** on a real server or pool |
+| vCenter: reading, power, snapshots, creating and changing VMs, and networks | Against vcsim, the simulator of VMware's govmomi project. **Not yet verified** on a real vCenter |
+| KubeVirt: reading, power, snapshots, and creating and changing VMs | Tested with a real KubeVirt 1.6 on Kubernetes 1.32 (k3s), with one node, emulated VMs and the CSI hostpath driver. The account was made with the command of the form. Its networks, only against a simulated API. **Not yet verified:** OpenShift, Harvester, several nodes, CDI, and expanding a disk |
+| Nutanix and oVirt: reading, power, snapshots, creating and changing VMs, and networks | Simulated APIs, written from their published definitions. **Not yet verified** on real ones |
 | Linux ready to use | All the systems of the list really start in QEMU, with their user, fixed IP and disks. Hosts are simulated |
 | AI assistants | Tested, also with Claude Code and with two copies behind a balancer. Servers are simulated |
 | Moving a running VM between two ESXi hosts | Simulated servers only |

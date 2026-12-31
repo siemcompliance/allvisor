@@ -22,7 +22,7 @@ _running = set()      # the ones this copy is applying
 CUTTING = {"vmk_edit", "vmk_delete", "portgroup_edit", "ds_remove", "iscsi_remove", "nic_edit", "switch_edit"}
 DAILY = {"vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "snap_create"}     # done by an operator, without repeating the second factor
 OPERATOR = DAILY | {"vm_power_off", "vm_reset"}
-REREAD = {"switch_delete", "portgroup_delete", "ds_remove", "vm_create", "vm_install", "vm_delete"}     # these depend on which VMs exist, powered off ones included
+REREAD = {"switch_delete", "portgroup_delete", "ds_remove", "vm_create", "vm_install", "vm_delete", "net_delete"}     # these depend on which VMs exist, powered off ones included
 
 FROM_GATEWAY = {"vm_delete", "vm_unregister", "vm_edit", "disk_remove", "disk_add", "cd_set", "nic_remove", "nic_add", "nic_network", "snap_revert"}
 
@@ -135,6 +135,12 @@ def _view(r, password=False):
                 erases=p["erases"], confirm=p["confirm"], state=r["state"], step=r["step"], user=r["user"], created=r["created"], finish=r["finish"], output=r["output"], demo=r["demo"], no_undo=p.get("no_undo", False), doing=r["doing"] or "", password=bool(password))
 
 
+@router.get("/connections/{cid}/networks")
+def networks(cid: int, s=Depends(role("viewer"))):
+    x, t = _connection(cid)
+    return _attempt(lambda: platforms.networks(x, t))
+
+
 @router.get("/connections/{cid}/config")
 def config(cid: int, s=Depends(role("viewer"))):
     x, t = _connection(cid)
@@ -166,7 +172,8 @@ def vm_options(cid: int, node: str = "", s=Depends(role("admin"))):
     x, t = _connection(cid)
     if not x["inv"]:
         raise error(400, "This server has not been read yet. Press \"Refresh\".")
-    _attempt(lambda: platforms.not_yet(x, "Creating VMs"))
+    if platforms.of(x["type"]):
+        return dict(_attempt(lambda: platforms.options(x, t, node)), ready=[])
     return dict(_attempt(lambda: esxi_vm.options(x) if x["type"] == "esxi" else pve_vm.options(x, t, node)), ready=install.options())
 
 

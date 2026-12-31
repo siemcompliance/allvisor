@@ -59,7 +59,7 @@ def test_inventory(admin, panel, xen, cid):
     assert x["error"] is None and x["nodes"] and i["version"] == "XCP-ng 8.3"
     assert [(m["name"], m["cores_per_socket"], m["ram_mb"], m["is_powered_on"]) for m in i["machines"]] == [("xcp1", 32, 131072, True), ("xcp2", 32, 131072, True)]
     assert {d["name"]: d["node"] for d in i["datastores"]} == {"Shared NAS": None, "Local storage (xcp1)": "xcp1", "Local storage (xcp2)": "xcp2"} and i["datastores"][0]["free_space"] == 600 * 2**30
-    assert [(n["name"], n["vlan"]) for n in i["networks"]] == [("Pool-wide ñ", 0)]
+    assert [(n["name"], n["vlan"]) for n in i["networks"]] == [("Pool-wide ñ", 0), ("Second", 0)]
     assert {v["name"]: (v["state"], v["node"], v["ds"], v["disks"], v["networks"]) for v in i["vms"]} == {"web ñ & <1>": ("powered_off", None, "Shared NAS", 1, ["Pool-wide ñ"]), "db": ("powered_on", "xcp2", "Local storage (xcp2)", 2, ["Pool-wide ñ"])}
     assert not panel.stored(PASS) and not xen.p.sessions       # it always signs out
     e = pl.look(admin, cid, pl.vm(admin, cid, "db")["path"])
@@ -92,6 +92,66 @@ def test_snapshots(admin, xen, cid):
         pl.done(admin, cid, "snap_delete", path=p, snapshot=x["id"])
     assert len(xen.p.db["VDI"]) == before and not pl.look(admin, cid, p)["snapshots"]       # neither a disk left behind, nor one too many
     pl.done(admin, cid, "vm_power_on", path=p)
+
+
+def test_create_and_change(admin, xen, cid):
+    db, before = xen.p.db, {k: len(xen.p.db[k]) for k in ("VM", "VDI", "VBD")}
+    o = admin(f"connections/{cid}/vm-options")
+    assert [x["name"] for x in o["isos"]] == ["debian.iso"] and {x["name"] for x in o["networks"]} == {"Pool-wide ñ", "Second"} and len(o["storages"]) == 3
+    what = dict(name="new ñ", so="linux", firmware="efi", cpus=3, ram_mb=512, disk_gb=10, storage_name="Local storage (xcp2)", network="Second", iso=o["isos"][0]["id"])
+    r = pl.done(admin, cid, "vm_create", **what)
+    p = pl.vm(admin, cid, "new ñ")["path"]
+    e = pl.look(admin, cid, p)
+    assert (e["state"], e["cpus"], e["ram_mb"], e["firmware"], e["cd"]["iso"]) == ("powered_off", 3, 512, "efi", "debian.iso") and [(d["key"], d["bytes"] // 2**30) for d in e["disks"]] == [("xvda", 10)] and [(n["key"], n["network"]) for n in e["nics"]] == [("eth0", "Second")]
+    v = next(v for v in db["VM"].values() if v["uuid"] == p)
+    assert v["HVM_boot_params"] == {"order": "cdn", "firmware": "uefi"} and v["platform"]["device-model"] == "qemu-upstream-uefi" and v["platform"]["viridian"] == "true"
+    pl.done(admin, cid, "vm_create", **{**what, "name": "w11", "so": "win11", "network": "", "iso": ""})
+    assert len(db["VTPM"]) == 1
+    pl.done(admin, cid, "vm_delete", path=pl.vm(admin, cid, "w11")["path"])
+    mid = {k: len(db[k]) for k in before}
+    for m in ("VIF.create", "provision", "VTPM.create"):       # nothing is left halfway
+        xen.p.fails[m] = ["BAD_THING"]
+        r = pl.change(admin, cid, "vm_create", **{**what, "name": "half", "so": "win11"})
+        assert r["state"] == "failed" and mid == {k: len(db[k]) for k in before}, r
+        xen.p.fails.clear()
+    pl.done(admin, cid, "vm_edit", path=p, name="new2", cpus=1, ram_mb=2048)
+    e = pl.look(admin, cid, p)
+    assert (e["name"], e["cpus"], e["ram_mb"]) == ("new2", 1, 2048)
+    pl.done(admin, cid, "disk_expand", path=p, key="xvda", disk_gb=20)
+    pl.done(admin, cid, "disk_add", path=p, disk_gb=5, storage_name="Shared NAS")
+    pl.done(admin, cid, "nic_add", path=p, network="Second")
+    pl.done(admin, cid, "nic_network", path=p, key="eth0", network="Pool-wide ñ")
+    pl.done(admin, cid, "cd_set", path=p, iso="")
+    pl.done(admin, cid, "cd_set", path=p, iso=o["isos"][0]["id"])
+    e = pl.look(admin, cid, p)
+    assert [(d["key"], d["bytes"] // 2**30) for d in e["disks"]] == [("xvda", 20), ("xvdb", 5)] and [(n["key"], n["network"]) for n in e["nics"]] == [("eth0", "Pool-wide ñ"), ("eth1", "Second")] and e["cd"]["iso"] == "debian.iso"
+    pl.done(admin, cid, "vm_power_on", path=p)
+    pl.done(admin, cid, "disk_add", path=p, disk_gb=1, storage_name="Shared NAS")
+    pl.done(admin, cid, "nic_add", path=p, network="Second")
+    for op, more in (("vm_edit", dict(name="z", cpus=1, ram_mb=512)), ("disk_expand", dict(key="xvda", disk_gb=90)), ("vm_delete", {})):
+        assert "Shut down" in pl.refused(admin, cid, op, path=p, **more)
+    pl.done(admin, cid, "vm_power_off", path=p)
+    r = pl.done(admin, cid, "disk_remove", path=p, key="xvdb")
+    assert "stays in its storage" in " ".join(r["warnings"])
+    pl.done(admin, cid, "nic_remove", path=p, key="eth1")
+    pl.done(admin, cid, "snap_create", path=p, name="s")
+    v["blocked_operations"]["destroy"] = ""
+    assert "protected" in pl.refused(admin, cid, "vm_delete", path=p)
+    v["blocked_operations"].clear()
+    pl.done(admin, cid, "vm_delete", path=p)
+    assert {k: len(db[k]) for k in before} == {**before, "VDI": before["VDI"] + 1}         # only the disk that was taken out
+    assert [x["name_label"] for x in db["VDI"].values()].count("debian.iso") == 1
+    xen.p.log.clear()
+
+
+def test_networks(admin, xen, cid):
+    pl.lan(admin, cid, "Only between", name="inside", kept="Pool-wide ñ")
+    assert "needs a VLAN" in pl.refused(admin, cid, "net_create", name="x", on=next(x["id"] for x in admin(f"connections/{cid}/networks")["on"] if x["id"] != "only"))
+    pl.lan(admin, cid, "The NIC of Pool-wide", name="vlan 30", vlan=30, kept="Pool-wide ñ")
+    xen.p.fails["create_VLAN_from_PIF"] = ["PIF_VLAN_EXISTS", "x"]
+    r = pl.change(admin, cid, "net_create", name="half", on=next(x["id"] for x in admin(f"connections/{cid}/networks")["on"] if x["id"] != "only"), vlan=5)
+    xen.p.fails.clear()
+    assert r["state"] == "failed" and "half" not in pl.networks(admin, cid)
 
 
 def test_what_goes_wrong(admin, xen, cid):
@@ -147,11 +207,10 @@ def test_never_twice(admin, xen, cid):
 def test_the_rest_of_the_panel(admin, xen, cid):
     """The parts that only know ESXi and Proxmox say so, instead of treating it as one of them."""
     p = path(admin, cid, xen, xen.web)
-    for r in ("config", "vm-options"):
-        assert "not available on XCP-ng" in str(admin(f"connections/{cid}/{r}", wait=400))
+    assert "not available on XCP-ng" in str(admin(f"connections/{cid}/config", wait=400))
     assert "not available" in str(admin(f"connections/{cid}/console", dict(path=p), wait=400))
     assert "not available" in str(admin(f"gateways/options?connection={cid}", wait=400))
-    for op in ("vm_create", "vm_install", "vm_delete", "network_create", "switch_create", "nonsense"):
+    for op in ("vm_install", "network_create", "switch_create", "nonsense"):
         assert "not available" in pl.refused(admin, cid, op, path=p)
     for r in ("permissions", "browse"):
         admin(f"connections/{cid}/{r}", {} if r == "browse" else None, wait=400)
@@ -180,12 +239,23 @@ def test_mcp(admin, panel, xen, cid):
     x = next(s for s in ai("list_servers") if s["name"] == "Pool")
     assert x["platform"] == "XCP-ng or XenServer" and x["can_do"][0] == "power_vm: on" and "create_snapshot" in x["can_do"] and len(x["machines"]) == 2
     v = next(v for v in ai("list_vms", server="Pool")["vms"] if v["name"] == "db")
-    assert v["machine"] == "xcp1" and ai("get_vm", server="Pool", vm="db")["state"] == "powered_on"
+    assert v["machine"] in ("xcp1", "xcp2") and ai("get_vm", server="Pool", vm="db")["state"] == "powered_on"
     r = ai("create_snapshot", server="Pool", vm="db", name="by the assistant")
     assert r["state"] == "waiting_for_approval"
     tm.decide(admin, r["request_id"])
     assert ai.ends(r["request_id"])["state"] == "done" and "by the assistant" in str(ai("get_vm", server="Pool", vm="db"))
     assert "not available on XCP-ng" in ai.no("get_server_config", server="Pool")
-    assert "not available on XCP-ng" in ai.no("get_creation_options", server="Pool")
+    assert ai("get_creation_options", server="Pool")["storages"] and "create_vm" in x["can_do"]
+    r = ai("create_vm", server="Pool", name="by-ai", system="linux", cpus=1, memory_mb=512, storage="Shared NAS", disk_gb=1)
+    tm.decide(admin, r["request_id"])
+    assert ai.ends(r["request_id"])["state"] == "done"
+    n = ai("get_vm_networks", server="Pool")
+    assert "create_vm_network" in x["can_do"] and n["goes_on"][-1]["id"] == "only" and next(y for y in n["networks"] if y["name"] == "Pool-wide ñ")["cannot_be_deleted"]
+    r = ai("create_vm_network", server="Pool", name="ai lan", goes_on=n["goes_on"][0]["name"], vlan=77)
+    tm.decide(admin, r["request_id"])
+    assert ai.ends(r["request_id"])["state"] == "done"
+    r = ai("delete_vm_network", server="Pool", name="ai lan")
+    tm.decide(admin, r["request_id"])
+    assert ai.ends(r["request_id"])["state"] == "done" and "no network with that name" in ai.no("delete_vm_network", server="Pool", name="gone") and "has to be one of" in ai.no("create_vm_network", server="Pool", name="z", goes_on="z")
     assert "not available on XCP-ng" in ai.no("change_network", server="Pool", operation="create_bridge", name="x")
-    assert "not available on XCP-ng" in str(ai.raw("delete_vm", server="Pool", vm="db"))
+    assert "Shut down" in str(ai.raw("delete_vm", server="Pool", vm="db"))

@@ -3,7 +3,7 @@ import { h, place, api, button, field, makeForm, dialog, cancel, confirmDialog, 
   addServer, prepareServer, removeServer } from './app.js';
 import { icon } from './icons.js';
 import { haPage } from './ha.js';
-import { networkPage, storagePage, addStorage } from './config.js';
+import { networkPage, lansPage, storagePage, addStorage } from './config.js';
 import { vmActions, now, newVm, configPage, snapshotsPage, system } from './vm.js';
 
 const VIEWS = [['hosts', 'Servers', 'host'], ['vms', 'Virtual machines', 'vm'], ['ds', 'Storage', 'ds'], ['networks', 'Networks', 'network']];
@@ -11,6 +11,7 @@ const TYPE = { root: 'Everything the panel sees', datacenter: 'Datacenter', clus
 const saved = JSON.parse(localStorage.getItem('tree') || '[]');
 const closed = new Set(Array.isArray(saved) ? saved : []);
 let filter = '', scroll = 0, focus = null;
+const has = (c, o) => !c.ops || c.ops.includes(o);
 const total_sum = (l, f) => l.reduce((a, x) => a + (f(x) || 0), 0);
 const order = (a, b) => a.n.localeCompare(b.n, 'en', { numeric: true, sensitivity: 'base' });
 const link = (o, v, p) => '#/inventory?' + new URLSearchParams({ o, v, ...(p ? { p } : {}) });
@@ -131,8 +132,8 @@ function actions(x, m) {
     case 'root': return [x.hosts.length > 0 && read(), ad && B('Add server', () => addServer()), ad && B('New datacenter', newDatacenter, 'p')];
     case 'datacenter': return [x.hosts.length > 0 && read(), ad && !x.demo && B('Add server', () => addServer({ datacenter_id: x.o.id })), ad && name('datacenters'), ad && !x.demo && B('Delete', () => erase(x), 'danger'), ad && B('New cluster', () => newCluster(x), 'p')];
     case 'cluster': return [x.hosts.length > 0 && read(), ad && name('clusters'), ad && x.hosts.some(y => !y.o.ops) && B('Add storage', () => addStorage(x.hosts)), ad && B('Delete', () => erase(x), 'danger'), ad && !x.demo && B('Add server', () => addServer({ cluster_id: x.o.id }), 'p')];
-    case 'host': return [read(), ad && !x.o.error && !x.o.ops && B('New VM', () => newVm(x.o), 'p'), ad && !x.o.ops && B('Add storage', () => addStorage([x])), ad && B('Move to…', () => move(x, m)), ad && !x.demo && [(!x.o.ops || x.o.has_password) && B(x.o.ops ? `Change the ${x.conn.credential}` : 'Prepare access', () => prepareServer(x.o)), B('Remove', () => removeServer(x.o), 'danger')]];
-    case 'node': return [ad && !x.conn.ops && x.cur !== 'bad' && B('New VM', () => newVm(x.conn, x.n), 'p')];
+    case 'host': return [read(), ad && !x.o.error && has(x.o, 'vm_create') && B('New VM', () => newVm(x.o), 'p'), ad && !x.o.ops && B('Add storage', () => addStorage([x])), ad && B('Move to…', () => move(x, m)), ad && !x.demo && [(!x.o.ops || x.o.has_password) && B(x.o.ops ? `Change the ${x.o.credential}` : 'Prepare access', () => prepareServer(x.o)), B('Remove', () => removeServer(x.o), 'danger')]];
+    case 'node': return [ad && has(x.conn, 'vm_create') && x.cur !== 'bad' && B('New VM', () => newVm(x.conn, x.n), 'p')];
     case 'vm': return vmActions(x);
     default: return null;
   }
@@ -162,6 +163,7 @@ const PARTS = {
   ha: ['High availability', x => haPage(x)],
   storage_name: ['Storage', x => storagePage(x)],
   network: ['Network', x => networkPage(x)],
+  lans: ['Networks', x => lansPage(x)],
   snapshots: ['Snapshots', x => snapshotsPage(x)],
   config: ['Configuration', x => configPage(x)],
   networks: ['Networks', (x, v) => listOf(x.networks, 'No network has been read.', ['Network', 'VLAN', 'Present on', 'VMs'], y =>
@@ -186,7 +188,7 @@ const TABS = { root: ['servers', 'vms', 'ds', 'networks'], datacenter: ['servers
 
 export async function inventory(_, pair) {
   const [cen, conn] = await Promise.all([api('datacenters'), api('connections')]), m = model(cen, conn);
-  const v = VIEWS.some(x => x[0] === pair.get('v')) ? pair.get('v') : 'hosts', x = m.all_items.get(pair.get('o')) || m.root, ps = (x.conn || x.o)?.ops ? TABS[x.t].flatMap(k => ({ storage_name: x.t === 'host' ? ['ds'] : [], network: x.t === 'host' ? ['networks'] : [] })[k] || [k]) : TABS[x.t], p = ps.includes(pair.get('p')) ? pair.get('p') : '';
+  const v = VIEWS.some(x => x[0] === pair.get('v')) ? pair.get('v') : 'hosts', x = m.all_items.get(pair.get('o')) || m.root, ps = (x.conn || x.o)?.ops ? TABS[x.t].flatMap(k => ({ storage_name: x.t === 'host' ? ['ds'] : [], network: x.t === 'host' ? [(x.conn || x.o).ops.includes('net_create') ? 'lans' : 'networks'] : [] })[k] || [k]) : TABS[x.t], p = ps.includes(pair.get('p')) ? pair.get('p') : '';
   for (let y = x.parent; y; y = y.parent) closed.delete(y.k);
   const { box, render } = tree(m, x, v), q = h('input', { type: 'search', placeholder: 'Filter by name', 'aria-label': 'Filter the tree', value: filter, oninput: () => { filter = q.value; render(); } });
   const roll = h('.roll', {}, box); roll.addEventListener('scroll', () => { scroll = roll.scrollTop; });

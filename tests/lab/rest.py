@@ -45,7 +45,7 @@ class Rest(tp.API):
             self.close_connection = True
             return self.connection.shutdown(socket.SHUT_RDWR)
         self.reply(s, "" if r is None else r if isinstance(r, str) else json.dumps(r), Content_Type="application/json", **({"ETag": self.tag} if self.tag else {}))
-    do_GET = do_POST = do_PUT = do_DELETE = everything
+    do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = everything
 
 
 class World:
@@ -71,6 +71,11 @@ class Prism(World):
         super().__init__(basic(*a))
         self.vms, self.points, self.tasks, self.ids, self.no_filter = {}, {}, {}, set(), False
         self.host, self.box, self.net = [dict(extId=U(), hostName=f"ahv{i}", cpuModel="Intel Xeon", numberOfCpuThreads=64, memorySizeBytes=256 * GB, nodeStatus="NORMAL") for i in (1, 2)], dict(containerExtId=U(), name="default", clusterName="C1"), dict(extId=U(), name="VLAN 20", subnetType="VLAN", networkId=20)
+        self.c1, self.net2, self.iso = U(), dict(extId=U(), name="Storage", subnetType="VLAN", networkId=0), dict(extId=U(), name="debian ñ.iso", type="ISO_IMAGE")
+        self.nets = [self.net, self.net2]
+        self.box["clusterExtId"] = self.net["clusterReference"] = self.net2["clusterReference"] = self.c1
+        for h in self.host:
+            h["cluster"] = dict(uuid=self.c1, name="C1")
 
     def unknown(self):
         raise No(401, "")
@@ -111,30 +116,48 @@ class Prism(World):
         if p == "/api/clustermgmt/v4.0/config/hosts":
             return self.page([h for h in self.host if "$filter" not in q or h["extId"] in q["$filter"]], q)
         if p == "/api/clustermgmt/v4.0/config/clusters":
-            return self.page([dict(name="PC", config=dict(clusterFunction=["PRISM_CENTRAL"], clusterSoftwareMap=[dict(softwareType="PRISM_CENTRAL", version="pc.2024.3")]))], q)
+            return self.page([dict(name="PC", config=dict(clusterFunction=["PRISM_CENTRAL"], clusterSoftwareMap=[dict(softwareType="PRISM_CENTRAL", version="pc.2024.3")])), dict(extId=self.c1, name="C1", config=dict(clusterFunction=["AOS"], hypervisorTypes=["AHV"]))], q)
+        if p == "/api/vmm/v4.0/content/images":
+            return self.page([self.iso, dict(extId=U(), name="other", type="ISO_IMAGE", clusterLocationExtIds=[U()])], q)
         if p == "/api/clustermgmt/v4.0/config/storage-containers":
             return self.page([self.box, dict(containerExtId=U(), name="NutanixManagementShare", isInternal=True)], q)
         if p.startswith("/api/clustermgmt/v4.0/stats/storage-containers/"):
             assert q["$startTime"].endswith("Z") and q["$endTime"] > q["$startTime"]
             return dict(data=dict(storageFreeBytes=[dict(timestamp="2026-01-01T00:00:00Z", value=1), dict(timestamp="2026-01-01T00:01:00Z", value=600 * GB)], storageCapacityBytes=[dict(timestamp="2026-01-01T00:01:00Z", value=1000 * GB)]))
+        if p == "/api/networking/v4.0/config/subnets" and m == "POST":
+            assert d["$objectType"] == "networking.v4.config.Subnet" and d["clusterReference"] == self.c1 and d["subnetType"] == "VLAN"
+            return self.task("subnet", lambda: self.nets.append(dict(d, extId=U())))
         if p == "/api/networking/v4.0/config/subnets":
-            return self.page([self.net], q)
+            return self.page(self.nets, q)
+        if p.startswith("/api/networking/v4.0/config/subnets/") and m == "DELETE":
+            assert req.headers["If-Match"] == "tag:n"
+            return self.task("subnet", lambda: self.nets.remove(next(n for n in self.nets if p.endswith(n["extId"]))))
         if p.startswith("/api/networking/v4.0/config/subnets/"):
-            return dict(data=self.net)
+            req.tag = "tag:n"
+            return dict(data=next(n for n in self.nets if p.endswith(n["extId"])))
+        if p == "/api/vmm/v4.0/ahv/config/vms" and m == "POST":
+            return self.task("create", lambda: self.made(d))
         if p == "/api/vmm/v4.0/ahv/config/vms":
             return self.page(list(self.vms.values()), q)
         if x := re.fullmatch(r"/api/vmm/v4.0/ahv/config/vms/([^/]+)(?:/\$actions/(.+))?", p):
             v = self.vms.get(x[1])
             if not v:
                 raise No(404, dict(data=dict(error=[dict(message="Not found")])))
-            if not x[2]:
+            if not x[2] and m == "GET":
                 req.tag = f"tag:{v['tag']}"
                 return dict(data=v)
             if not req.headers["If-Match"]:
                 raise No(428, dict(data=dict(error=[dict(message="If-Match is required")])))
             if req.headers["If-Match"] != f"tag:{v['tag']}":
                 raise No(412, dict(data=dict(error=[dict(message="ETag mismatch")])))
+            if m == "DELETE":
+                return self.task("delete", lambda: self.vms.pop(v["extId"]))
+            if m == "PUT":
+                assert d["disks"] == v["disks"] and d["nics"] == v["nics"] and v["powerState"] == "OFF"
+                return self.task("edit", lambda: v.update(d, tag=v["tag"] + 1))
             return self.task(x[2], lambda: self.act(v, x[2], d))
+        if x := re.fullmatch(r"/api/vmm/v4.0/ahv/config/vms/([^/]+)/(nics|disks|cd-roms)(?:/([^/]+))?(?:/\$actions/(.+))?", p):
+            return self.part(m, self.vms[x[1]], dict(nics="nics", disks="disks").get(x[2], "cdRoms"), x[3], x[4], d, req)
         base = "/api/dataprotection/v4.0/config/recovery-points"
         if p == base and m == "GET":
             f = q.get("$filter")
@@ -150,6 +173,64 @@ class Prism(World):
             return self.task("delete", lambda: self.points.pop(i))
         req.tag = "tag:p"
         return dict(data=self.points[i])
+
+    def named(self, d):
+        """What it adds to a part when it accepts it."""
+        t, b = d["$objectType"].rpartition(".")[2], d.setdefault("backingInfo", {})
+        d["extId"] = U()
+        if t == "Nic":
+            assert b["model"] in ("VIRTIO", "E1000")
+            b["macAddress"] = "50:6b:8d:00:01:%02x" % next(self.n)
+        elif t == "Disk":
+            assert b["storageContainer"]["extId"] == self.box["containerExtId"] and b["diskSizeBytes"] % GB == 0
+            b["diskExtId"] = U()
+        else:
+            assert t == "CdRom"
+            self.put(d)
+        return d
+
+    def put(self, c):
+        if b := c.get("backingInfo"):
+            assert b["dataSource"]["reference"]["imageExtId"] == self.iso["extId"]
+            b.update(diskExtId=U(), diskSizeBytes=GB)
+
+    def made(self, d):
+        assert d["cluster"]["extId"] == self.c1 and d["$objectType"] == "vmm.v4.ahv.config.Vm"
+        for k in ("disks", "nics", "cdRoms"):
+            for y in d[k]:
+                self.named(y)
+        i = U()
+        self.vms[i] = dict(d, extId=i, powerState="OFF", tag=0)
+
+    def part(self, m, v, kind, i, do, d, req):
+        l = v.setdefault(kind, [])
+        x = next((y for y in l if y["extId"] == i), None)
+        if i and not x:
+            raise No(404, dict(data=dict(error=[dict(message="Not found")])))
+        t = f"part:{v['tag']}"
+        if m == "GET":
+            req.tag = t
+            return dict(data=x)
+        assert req.headers["If-Match"] == (t if i else f"tag:{v['tag']}")
+
+        def end():
+            v["tag"] += 1
+            if do == "migrate":
+                x["networkInfo"]["subnet"]["extId"] = d["subnet"]["extId"]
+            elif do == "eject":
+                x["backingInfo"] = {}
+            elif do == "insert":
+                x["backingInfo"] = d["backingInfo"]
+                self.put(x)
+            elif m == "PUT":
+                assert d["backingInfo"]["diskSizeBytes"] > x["backingInfo"]["diskSizeBytes"]
+                x.update(d)
+            elif m == "DELETE":
+                l.remove(x)
+            else:
+                assert all(y["diskAddress"] != d["diskAddress"] for y in l if "diskAddress" in d)
+                l.append(self.named(d))
+        return self.task(do or m, end)
 
     def point(self, name, *vms):
         i = U()
@@ -174,6 +255,10 @@ class Engine(World):
         self.vms, self.snaps = {}, {}
         self.host, self.sd, self.net = dict(id=U(), name="ovirt1", status="up", memory=str(128 * GB), cpu=dict(name="AMD EPYC", topology=dict(sockets="2", cores="8", threads="2"))), dict(id=U(), name="data1", type="data", storage=dict(type="nfs"), available=str(600 * GB), used=str(400 * GB)), dict(id=U(), name="ovirtmgmt ñ", vlan=dict(id="30"))
         self.profile = dict(id=U(), name="p1", network=dict(id=self.net["id"]))
+        self.dc, self.cl, self.net2, self.disks, self.iso = U(), U(), dict(id=U(), name="storage"), {}, dict(id=U(), alias="debian ñ.iso", content_type="iso")
+        self.profile2 = dict(id=U(), name="p2", network=dict(id=self.net2["id"]))
+        self.nets, self.profiles, self.on, self.setup = [self.net, self.net2], [self.profile, self.profile2], {self.net["id"]: "nic-id"}, None
+        self.host["cluster"], self.net["data_center"], self.net2["data_center"] = dict(id=self.cl), dict(id=self.dc), dict(id=self.dc)
 
     def unknown(self):
         raise No(401, "<html>Unauthorized</html>")
@@ -194,13 +279,33 @@ class Engine(World):
     def answer(self, m, p, q, d, req):
         assert req.headers["Version"] == "4" and req.headers["Accept"] == "application/json"
         p = p.removeprefix("/ovirt-engine/api")
-        fixed = {"": dict(product_info=dict(name="oVirt Engine", version=dict(full_version="4.5.6-1.el9"))), "/hosts": dict(host=[self.host]), "/storagedomains": dict(storage_domain=[self.sd, dict(id=U(), name="glance", type="image")]), "/networks": dict(network=[self.net]), "/vnicprofiles": dict(vnic_profile=[self.profile]), "/vms": dict(vm=list(self.vms.values())) if self.vms else {}, f"/hosts/{self.host['id']}": self.host}
-        if p in fixed:
+        fixed = {"": dict(product_info=dict(name="oVirt Engine", version=dict(full_version="4.5.6-1.el9"))), "/hosts": dict(host=[self.host]), "/storagedomains": dict(storage_domain=[self.sd, dict(id=U(), name="glance", type="image")]), "/networks": dict(network=self.nets), "/vnicprofiles": dict(vnic_profile=self.profiles), "/vms": dict(vm=list(self.vms.values())) if self.vms else {}, f"/hosts/{self.host['id']}": self.host,
+                 "/clusters": dict(cluster=[dict(id=self.cl, name="Default", data_center=dict(id=self.dc))]), f"/datacenters/{self.dc}/storagedomains": dict(storage_domain=[dict(self.sd, status="active"), dict(id=U(), name="old", type="data", status="maintenance")]), f"/storagedomains/{self.sd['id']}/disks": dict(disk=[self.iso, *self.disks.values()])}
+        if p == "/vms" and m == "POST":
+            return 201, self.made(d)
+        if p in fixed and m == "GET":
             return fixed[p]
+        if x := re.fullmatch(f"/(?:networks|clusters/{self.cl}/networks|hosts/{self.host['id']}/([a-z]+))(/.+)?", p) or re.fullmatch("/networks/(.+)", p):
+            return self.network(m, p, d)
+        if p.startswith("/disks/"):
+            return self.disks[p[7:]]
         x = re.fullmatch("/vms/([^/]+)(?:/([a-z]+)(?:/([^/]+))?(/restore)?)?", p)
         v = self.vms.get(x[1])
         if not v:
             raise No(404, dict(reason="Operation Failed", detail="Entity not found"))
+        if not x[2] and m == "PUT":
+            assert v["status"] == "down"
+            if int(d.get("memory", v["memory"])) > int(d.get("memory_policy", v).get("max", 2**60)):
+                raise No(400, dict(reason="Operation Failed", detail="[Cannot edit VM. The maximum memory is less than the memory.]"))
+            v.update({k: str(y) if k == "memory" else y for k, y in d.items()})
+            return v
+        if not x[2] and m == "DELETE":
+            assert v["status"] == "down"
+            v["status"] = "image_locked"
+            self.soon(.3, lambda: self.vms.pop(v["id"]))
+            return {}
+        if x[2] in ("diskattachments", "nics", "cdroms"):
+            return self.part(m, v, x[2], x[3], d, q)
         if not x[2]:
             return v
         if x[2] == "reporteddevices":
@@ -229,6 +334,77 @@ class Engine(World):
         else:
             assert x[2] in ("reboot", "reset")
         return dict(status="complete")
+
+    def network(self, m, p, d):
+        last = p.rpartition("/")[2]
+        if m == "GET":
+            if last == "networkattachments":
+                return dict(network_attachment=[dict(id="a" + n, network=dict(id=n), host_nic=dict(id=i)) for n, i in self.on.items()])
+            return dict(network=[dict(n, usages=dict(usage=["vm", "management", "display"] if n is self.net else ["vm"])) for n in self.nets])
+        if p == "/networks":
+            assert d["usages"] == dict(usage=["vm"]) and d["data_center"]["id"] == self.dc
+            n = dict(d, id=U(), vlan=dict(id=str(d["vlan"]["id"])))
+            self.nets.append(n)
+            self.profiles.append(dict(id=U(), name=d["name"], network=dict(id=n["id"])))
+            return 201, n
+        if last == "networks":
+            assert d["required"] is False
+        elif last == "setupnetworks":
+            assert d["check_connectivity"] is True and self.setup is None
+            if e := self.fails.pop("setup", None):
+                self.busy(e)
+            for x in (d.get("modified_network_attachments") or {}).get("network_attachment") or []:
+                assert x["host_nic"]["id"] == "nic-id"
+                self.on[x["network"]["id"]] = "nic-id"
+            for x in (d.get("removed_network_attachments") or {}).get("network_attachment") or []:
+                self.on.pop(x["id"][1:])
+            self.setup = True
+        elif last == "commitnetconfig":
+            assert self.setup
+            self.setup = None
+        else:
+            assert m == "DELETE" and last not in self.on
+            self.nets[:] = [n for n in self.nets if n["id"] != last]
+        return {}
+
+    def made(self, d):
+        assert d["template"] == dict(name="Blank") and d["cluster"]["id"] == self.cl
+        i = self.vm(d["name"], "image_locked", disk_attachments={}, nics={}, cdroms=dict(cdrom=[dict(id=U())]), **{k: d[k] for k in ("cpu", "os", "bios", "memory_policy")}, memory=str(d["memory"]), cluster=d["cluster"])
+        self.soon(.3, lambda: self.vms[i].update(status="down"))
+        return self.vms[i]
+
+    def part(self, m, v, kind, i, d, q):
+        if v["status"] == "image_locked" or any(y.get("status") == "locked" for y in self.disks.values()):
+            self.busy("Cannot do it. Related operation is currently in progress.")
+        a, b = dict(diskattachments=("disk_attachments", "disk_attachment"), nics=("nics", "nic"), cdroms=("cdroms", "cdrom"))[kind]
+        l = v.setdefault(a, {}).setdefault(b, [])
+        if m == "GET":
+            return {b: l}
+        x = next((y for y in l if (y["disk"] if kind == "diskattachments" else y)["id"] == i), None)
+        if m == "DELETE":
+            l.remove(x)
+        elif kind == "cdroms":
+            assert m == "PUT" and d["file"]["id"] in ("", self.iso["id"]) and (not q or v["status"] == "up")
+            x["file"] = d["file"]
+        elif kind == "nics" and m == "PUT":
+            x.update(d)
+        elif kind == "nics":
+            assert d["vnic_profile"]["id"] in (self.profile["id"], self.profile2["id"]) and all(y["name"] != d["name"] for y in l)
+            if e := self.fails.pop("nics", None):
+                self.busy(e)
+            l.append(dict(d, id=U(), mac=dict(address="56:6f:00:00:01:%02x" % next(self.n))))
+        elif m == "PUT":
+            k = x["disk"]
+            k["status"], n = "locked", d["disk"]["provisioned_size"]
+            self.disks[k["id"]] = k
+            self.soon(.3, lambda: k.update(status="ok", provisioned_size=str(n)))
+        else:
+            assert d["disk"]["storage_domains"]["storage_domain"][0]["id"] == self.sd["id"]
+            k = dict(d["disk"], id=U(), status="locked", provisioned_size=str(d["disk"]["provisioned_size"]), storage_type="image")
+            self.disks[k["id"]] = k
+            l.append(dict(d, bootable=str(d["bootable"]).lower(), disk=k))
+            self.soon(.3, lambda: k.update(status="ok"))
+        return {}
 
     def snapshot(self, m, v, i, restore, d):
         l = self.snaps[v["id"]]
@@ -267,6 +443,8 @@ class Cluster(World):
         super().__init__("Bearer " + token)
         self.vms, self.run, self.snaps, self.restores, self.denied, self.pages = {}, {}, {}, {}, set(), 0
         self.pvc = [dict(metadata=dict(name="disk-web", namespace="prod"), spec=dict(storageClassName="ceph-block"), status=dict(capacity=dict(storage="20Gi")))]
+        self.cdi, self.data, self.nads = False, {}, None
+        self.claim("prod", "debian-iso", "1Gi")
 
     def unknown(self):
         self.no(401, "Unauthorized")
@@ -304,7 +482,7 @@ class Cluster(World):
             if re.search(x, p):
                 self.no(403, f"cannot {m} {p}")
         if p == "/apis":
-            return dict(groups=[dict(name="kubevirt.io"), dict(name="config.openshift.io")])
+            return dict(groups=[dict(name="kubevirt.io"), dict(name="config.openshift.io")] + ([dict(name="cdi.kubevirt.io")] if self.cdi else []) + ([dict(name="k8s.cni.cncf.io")] if self.nads is not None else []))
         if p == "/apis/subresources.kubevirt.io/v1":
             return dict(resources=[dict(name="virtualmachines/restart")] + ([] if self.old else [dict(name="virtualmachineinstances/reset")]))
         if p == "/apis/subresources.kubevirt.io/v1/version":
@@ -313,13 +491,24 @@ class Cluster(World):
             return dict(preferredVersion=dict(groupVersion=self.snap))
         if p == "/api/v1/nodes":
             return self.items([dict(metadata=dict(name=n, labels=lb), status=dict(capacity=dict(cpu="32", memory="131072Ki" if n == "x" else "134217728Ki"), conditions=[dict(type="Ready", status="True")])) for n, lb in (("cp1", {}), ("node1", {"kubevirt.io/schedulable": "true"}), ("node2", {"kubevirt.io/schedulable": "false"}))], q)
+        if p == "/api/v1/namespaces":
+            return self.items([dict(metadata=dict(name=n)) for n in ("kube-system", "prod", "test")], q)
         if p == "/apis/storage.k8s.io/v1/storageclasses":
             return self.items([dict(metadata=dict(name="ceph-block", uid=U()), provisioner="rook-ceph.rbd.csi.ceph.com")], q)
+        if p.startswith("/apis/k8s.cni.cncf.io/") and self.nads is not None:
+            if m == "POST":
+                assert json.loads(d["spec"]["config"])["type"] == "cnv-bridge" and "/namespaces/prod/" in p
+                self.nads.append(d)
+                return 201, d
+            if m == "DELETE":
+                self.nads[:] = [n for n in self.nads if n["metadata"]["name"] != p.rpartition("/")[2]]
+                return {}
+            return self.items(self.nads, q)
         if p.startswith("/apis/k8s.cni.cncf.io/"):
             self.no(404, "the server could not find the requested resource")
         x = re.fullmatch("/(api|apis/[^/]+)/([^/]+)(?:/namespaces/([^/]+))?/([a-z]+)(?:/([^/]+))?(?:/([a-z-]+))?", p)
         api, ns, kind, name, sub = x[1], x[3], x[4], x[5], x[6]
-        l = {"virtualmachines": self.vms, "virtualmachineinstances": self.run, "virtualmachinesnapshots": self.snaps, "virtualmachinerestores": self.restores, "persistentvolumeclaims": {f"{c['metadata']['namespace']}/{c['metadata']['name']}": c for c in self.pvc}}[kind]
+        l = {"virtualmachines": self.vms, "virtualmachineinstances": self.run, "virtualmachinesnapshots": self.snaps, "virtualmachinerestores": self.restores, "persistentvolumeclaims": {f"{c['metadata']['namespace']}/{c['metadata']['name']}": c for c in self.pvc}, "datavolumes": self.data}[kind]
         if "snapshot" in api:
             assert f"{api.removeprefix('apis/')}/{x[2]}" == self.snap
         if m == "POST":
@@ -333,7 +522,15 @@ class Cluster(World):
             return dict(l[k], spec=dict(l[k]["spec"], template=dict(spec=dict(l[k]["spec"]["template"]["spec"], domain=dict(l[k]["spec"]["template"]["spec"]["domain"], cpu=dict(sockets=8), memory=dict(guest="16Gi"))))))
         if m == "GET":
             return l[k]
-        if m == "DELETE":
+        if m == "PATCH":
+            assert req.headers["Content-Type"] == "application/merge-patch+json"
+            return self.patch(kind, l[k], d)
+        if m == "DELETE" and kind == "persistentvolumeclaims":
+            self.pvc.remove(l[k])
+        elif m == "DELETE" and kind == "datavolumes":
+            self.pvc[:] = [c for c in self.pvc if c["metadata"]["name"] != name]
+            l.pop(k)
+        elif m == "DELETE":
             self.soon(.4, lambda: l.pop(k))
             return dict(status="Success")
         assert m == "PUT" and "subresources" in api
@@ -366,9 +563,54 @@ class Cluster(World):
                 self.no(409, "VMI is not in that state")
             s["printableStatus"] = "Paused" if sub == "pause" else "Running"
 
+    def claim(self, ns, name, size, cls="ceph-block"):
+        self.pvc.append(dict(metadata=dict(name=name, namespace=ns), spec=dict(storageClassName=cls, resources=dict(requests=dict(storage=size))), status=dict(phase="Bound", capacity=dict(storage=size))))
+
+    def patch(self, kind, x, d):
+        def merge(a, b):
+            for k, y in b.items():
+                if isinstance(y, dict) and isinstance(a.get(k), dict):
+                    merge(a[k], y)
+                else:
+                    a[k] = y
+        if kind == "persistentvolumeclaims":
+            self.soon(.3, lambda: x["status"]["capacity"].update(storage=d["spec"]["resources"]["requests"]["storage"]))
+        else:
+            if d["metadata"].pop("resourceVersion") != x["metadata"].get("resourceVersion"):
+                self.no(409, "the object has been modified")
+            if e := self.fails.pop("patch", None):
+                self.no(422, e)
+            x["metadata"]["resourceVersion"] = str(next(self.n))
+        merge(x, d)
+        s = x["spec"]
+        if kind == "virtualmachines":
+            self.sound(s["template"]["spec"])
+        return x
+
+    def sound(self, s):
+        """What its webhook looks at."""
+        dev = s["domain"]["devices"]
+        assert sorted(y["name"] for y in dev["disks"]) == sorted(y["name"] for y in s["volumes"]) and sorted(y["name"] for y in dev["interfaces"]) == sorted(y["name"] for y in s["networks"])
+        assert len({y["name"] for y in dev["disks"]}) == len(dev["disks"])
+
     def create(self, kind, l, ns, d):
         md = d["metadata"]
         n = md.get("name") or md["generateName"] + f"{next(self.n):05}"
+        if f"{ns}/{n}" in l:
+            self.no(409, f'{kind} "{n}" already exists')
+        if kind in ("persistentvolumeclaims", "datavolumes"):
+            assert (kind == "datavolumes") == self.cdi
+            s = d["spec"]["storage"] if self.cdi else d["spec"]
+            if self.cdi:
+                l[f"{ns}/{n}"] = d
+            self.claim(ns, n, s["resources"]["requests"]["storage"], s["storageClassName"])
+            return d
+        if kind == "virtualmachines":
+            if e := self.fails.pop(kind, None):
+                self.no(422, e)
+            self.sound(d["spec"]["template"]["spec"])
+            l[f"{ns}/{n}"] = dict(d, metadata=dict(md, uid=U(), resourceVersion="1"), status=dict(printableStatus="Stopped"))
+            return d
         v = l[f"{ns}/{n}"] = dict(d, metadata=dict(name=n, namespace=ns, creationTimestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())), status={})
         e = self.fails.pop(kind, None)
         if kind == "virtualmachinesnapshots":

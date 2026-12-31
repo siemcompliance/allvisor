@@ -74,6 +74,44 @@ def test_snapshots(admin, cid):
     assert "no longer exists" in pl.refused(admin, cid, "snap_delete", path=p, snapshot=b["id"])
 
 
+def test_create_and_change(admin, sim, cid):
+    o = admin(f"connections/{cid}/vm-options?node=DC1_C0_H1")
+    assert o["node"] == "DC1_C0_H1" and "DC0_H0" in o["nodes"] and {x["name"] for x in o["networks"]} == {"VM Network", "DC1_DVPG0"} and len(o["storages"]) == 1
+    ds = o["storages"][0]["name"]
+    what = dict(name="new ñ & <1>", node="DC1_C0_H1", so="linux", firmware="efi", cpus=2, ram_mb=1024, disk_gb=10, storage_name=ds, network="DC1_DVPG0", iso="")
+    assert "multiple of 4" in pl.refused(admin, cid, "vm_create", **{**what, "ram_mb": 1023}) and "not available" in pl.refused(admin, cid, "vm_create", **{**what, "node": "nope"})
+    pl.done(admin, cid, "vm_create", **what)
+    p = pl.vm(admin, cid, what["name"])["path"]
+    e = pl.look(admin, cid, p)
+    assert (e["node"], e["cpus"], e["ram_mb"], e["firmware"], e["cd"]["iso"]) == ("DC1_C0_H1", 2, 1024, "efi", "") and [x["bytes"] // 2**30 for x in e["disks"]] == [10] and [(x["network"], x["model"]) for x in e["nics"]] == [("DC1_DVPG0", "vmxnet3")]
+    pl.done(admin, cid, "vm_edit", path=p, name="new2", cpus=1, ram_mb=2048)
+    pl.done(admin, cid, "disk_expand", path=p, key=e["disks"][0]["key"], disk_gb=20)
+    pl.done(admin, cid, "disk_add", path=p, disk_gb=5, storage_name=ds)
+    pl.done(admin, cid, "nic_add", path=p, network="VM Network")
+    pl.done(admin, cid, "nic_network", path=p, key=e["nics"][0]["key"], network="VM Network")
+    e = pl.look(admin, cid, p)
+    assert (e["name"], e["cpus"], e["ram_mb"]) == ("new2", 1, 2048) and [x["bytes"] // 2**30 for x in e["disks"]] == [20, 5] and [x["network"] for x in e["nics"]] == ["VM Network"] * 2 and len({x["mac"] for x in e["nics"]}) == 2
+    pl.done(admin, cid, "vm_power_on", path=p)
+    pl.done(admin, cid, "disk_add", path=p, disk_gb=1, storage_name=ds)
+    for op, more in (("vm_edit", dict(name="z", cpus=1, ram_mb=512)), ("disk_remove", dict(key=e["disks"][0]["key"])), ("vm_delete", {})):
+        assert "Shut down" in pl.refused(admin, cid, op, path=p, **more)
+    pl.done(admin, cid, "vm_power_off", path=p)
+    assert "The data is not deleted" in " ".join(pl.done(admin, cid, "disk_remove", path=p, key=e["disks"][1]["key"])["warnings"])
+    pl.done(admin, cid, "nic_remove", path=p, key=e["nics"][1]["key"])
+    e = pl.look(admin, cid, p)
+    assert [x["bytes"] // 2**30 for x in e["disks"]] == [20, 1] and len(e["nics"]) == 1
+    r = pl.done(admin, cid, "vm_delete", path=p)
+    assert "new2" not in [x["name"] for x in pl.server(admin, cid)["inventory"]["vms"]]
+
+
+def test_networks(admin, cid):
+    pl.lan(admin, cid, "DVS0, the distributed", name="dist & <1>", vlan=30, kept="Management Network")
+    pl.lan(admin, cid, "vSwitch0 of DC0_H0", name="std ñ", vlan=31, busy="DC0_DVPG0")
+    r = pl.change(admin, cid, "net_create", name="everywhere", on="all:vSwitch0", vlan=5)       # the simulator only takes a name once in each datacenter, and that shows that nothing is left halfway
+    assert r["state"] == "failed" and "DuplicateName" in r["output"] and "everywhere" not in pl.networks(admin, cid)
+    pl.lan(admin, cid, "vSwitch0 of DC1_C0_H1", name="one", vlan=0)
+
+
 def test_cannot_be_ordered(admin, sim, cid):
     p = pl.vm(admin, cid, "DC1_C0_RP0_VM0")["path"]
     e = v.read(sim, PASS, p)

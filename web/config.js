@@ -220,6 +220,19 @@ const storagePx = (c, e) => [permissionsBar(c, e), ad() && h('.row', {}, button(
   h('.sheet.without', {}, head('Storage'), table(['Name', 'Type', 'Used for', 'Located on', 'Nodes', ''], e.storages.map(a => h('tr', {}, h('td.nw', {}, h('strong', {}, a.name), a.disabled && badge('disabled')), h('td.nw', {}, TA[a.type] || a.type), h('td', {}, a.content.split(',').filter(k => CONT[k]).map(k => CONT[k]).join(', ') || (a.type === 'iscsi' ? 'give its LUNs' : '—')), h('td', {}, h('span.mono.small', {}, a.base || a.where), a.target && h('.mono.small.muted', {}, a.target)), h('td', {}, a.nodes || 'all_items'), h('td', {}, ad() && e.permissions.storage_name && !['local', 'local-lvm', 'local-zfs'].includes(a.name) && mini('Remove', () => direct(c.id, `Remove ${a.name}`, 'storage_remove', { name: a.name }), true)))))),
   e.nodes.filter(n => !n.off).map(n => h('.sheet.without', {}, head(`Disks of ${n.name}`), n.disks.length ? table(['Disk', 'Kind', 'Capacity', 'Use'], n.disks.map(d => h('tr', {}, h('td', {}, h('strong', {}, d.model || d.path), h('.mono.small.muted', {}, `${d.path}, serial ${d.serial || '?'}`)), h('td', {}, d.type.toUpperCase()), h('td.num', {}, gb(d.total)), h('td', {}, usagePx(d.usage))))) : h('.empty.muted', {}, 'No disk could be read.')))];
 
+/** The networks for the VMs of the platforms that only have that: which there are, a new one, and deleting one. */
+export async function lansPage(x) {
+  const c = x.conn || x.o, box = h('.stack', {}, h('.sheet', {}, h('p.muted', {}, 'Reading the networks of the server…'))), v = currentView();
+  const add = e => {
+    const where = selector('Where it goes', 'on', e.on.map(y => [y.id, y.name])), number = field('VLAN', 'vlan', { type: 'number', min: 0, max: 4094, value: 0 }, '0 is without VLAN.'), choice = where.querySelector('select');
+    const draw = () => { number.hidden = !e.on.find(y => y.id === choice.value)?.vlan; }; choice.addEventListener('change', draw); draw();
+    ask(c.id, 'New network', 'net_create', [field('Name', 'name', { required: true, autocomplete: 'off', maxLength: 80 }, e.name_help), where, number, e.extra && field(e.extra.label, 'extra', { required: true, autocomplete: 'off', value: e.extra.known[0] || '' }, e.extra.help), e.note && h('p.muted.small', {}, e.note)], d => ({ ...d, vlan: number.hidden ? 0 : Number(d.vlan) }));
+  };
+  api(`connections/${c.id}/networks`).then(e => { if (v === currentView() || box.isConnected) place(box, h('.stack', {}, head('Networks', ad() && e.on.length > 0 && button('New network', 'p', async () => add(e))),
+    h('.sheet.without', {}, e.networks.length ? table(['Network', 'VLAN', 'Where it goes', 'VMs', ''], e.networks.map(n => h('tr', {}, h('td', {}, h('strong', {}, n.name)), h('td.num', {}, n.vlan || 'untagged'), h('td', {}, n.on || '—'), h('td.num', {}, n.vms.length),
+      h('td', {}, ad() && !n.keep && !n.vms.length ? mini('Delete', () => direct(c.id, 'Delete a network', 'net_delete', { id: n.id }), true) : n.keep && h('span.muted.small', {}, n.keep[0].toUpperCase() + n.keep.slice(1) + '.'))))) : h('.empty.muted', {}, 'There are no networks yet.')))); }).catch(e => place(box, h('.note.bad', {}, e.message)));
+  return box;
+}
 export const networkPage = x => loaded(x, (c, e) => e.type === 'esxi' ? networkEsxi(c, e) : [permissionsBar(c, e), e.nodes.filter(n => x.t !== 'node' || n.name === x.n).map(n => nodeNetwork(c, e, n))]);
 export const storagePage = x => loaded(x, (c, e) => e.type === 'esxi' ? storageEsxi(c, e) : storagePx(c, e));
 /** From a cluster or the whole tree: first, on which server. */
