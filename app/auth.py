@@ -237,7 +237,7 @@ def _descriptors(uid):
 
 def enroll_options(s):
     o = generate_registration_options(
-        rp_id=config.DOMAIN, rp_name=config.APP_NAME, user_name=s["name"],
+        rp_id=config.domain(), rp_name=config.APP_NAME, user_name=s["name"],
         user_id=f"user-{s['user_id']}".encode(), exclude_credentials=_descriptors(s["user_id"]),
         authenticator_selection=AuthenticatorSelectionCriteria(
             resident_key=ResidentKeyRequirement.PREFERRED, user_verification=UserVerificationRequirement.REQUIRED))
@@ -248,8 +248,8 @@ def enroll_options(s):
 def finish_enroll(s, cred, name):
     challenge = _spend_challenge(s)
     try:
-        v = verify_registration_response(credential=cred, expected_challenge=challenge, expected_rp_id=config.DOMAIN,
-                                         expected_origin=config.ORIGIN, require_user_verification=True)
+        v = verify_registration_response(credential=cred, expected_challenge=challenge, expected_rp_id=config.domain(),
+                                         expected_origin=config.origin(), require_user_verification=True)
     except Exception as e:
         raise error(400, f"The browser did not complete the passkey registration: {e}")
     with database(write=True) as c:
@@ -259,7 +259,7 @@ def finish_enroll(s, cred, name):
 
 
 def usage_options(s):
-    o = generate_authentication_options(rp_id=config.DOMAIN, allow_credentials=_descriptors(s["user_id"]),
+    o = generate_authentication_options(rp_id=config.domain(), allow_credentials=_descriptors(s["user_id"]),
                                         user_verification=UserVerificationRequirement.REQUIRED)
     _challenge(s, o.challenge)
     return options_to_json(o)
@@ -274,8 +274,8 @@ def check_passkey(s, cred):
         return False
     try:
         v = verify_authentication_response(
-            credential=cred, expected_challenge=challenge, expected_rp_id=config.DOMAIN,
-            expected_origin=config.ORIGIN, credential_public_key=k["key"],
+            credential=cred, expected_challenge=challenge, expected_rp_id=config.domain(),
+            expected_origin=config.origin(), credential_public_key=k["key"],
             credential_current_sign_count=k["counter"], require_user_verification=True)
     except (WebAuthnException, ValueError):
         return False

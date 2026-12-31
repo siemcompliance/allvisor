@@ -4,64 +4,58 @@ You need Docker Engine 24 or later with Compose, or Docker Desktop. The image is
 
 ## Install
 
-**1. Copy the files.** Take the folder [`deploy/docker`](../deploy/docker) to the server and close it to other users:
+One command. There is nothing to prepare:
+
+```
+docker run -d --name allvisor --restart unless-stopped --stop-timeout 86400 -p 8701:8701 -v allvisor-data:/data siemcompliance/allvisor
+docker logs allvisor
+```
+
+1. Open `https://IP-OF-THE-SERVER:8701`, with the `https://`. The browser warns because AllVisor makes its own certificate: go on. [How to avoid the warning](#your-name-and-your-certificate).
+2. Type the **setup code** that `docker logs allvisor` shows and create your administrator account. Without that code nobody else on the network can create it first.
+3. Keep a copy of the key in another place: `docker cp allvisor:/data/master-key .` It decrypts the saved credentials of your servers. If the volume and this copy are lost, they cannot be recovered. Do not keep it next to the backups of the database.
+
+The accounts, the key and the certificate are in the volume `allvisor-data`, so the container can be deleted and created again.
+
+Ports published by Docker usually skip the firewall of the computer (`ufw`, `firewalld`). For this same computer only, use `-p 127.0.0.1:8701:8701`.
+
+**With your own database file:** if there is a `database.yaml` in the folder you mount, that is the one used. If not, the data goes to a file in the volume.
+
+```
+docker run -d --name allvisor --restart unless-stopped --stop-timeout 86400 -p 8701:8701 -v allvisor-data:/data -v ./config:/etc/allvisor:ro siemcompliance/allvisor
+```
+
+## Install with Compose
+
+It does the same, with the settings in files:
 
 ```
 git clone --depth 1 https://github.com/siemcompliance/allvisor.git
-cp -r allvisor/deploy/docker ~/allvisor-docker && cd ~/allvisor-docker
-chmod 700 .
-cp env.example .env
+cd allvisor/deploy/docker
+./start.sh
 ```
 
-**2. Create the volume of the data.** It is created by hand so that `docker compose down -v` cannot delete it:
+A container cannot write the `.env` file that Compose reads before creating it, so `start.sh` does it. It creates what is missing (`.env`, the volume, an empty password file), starts AllVisor and shows the setup code. **It never changes a file that you have written**, and you can run it as many times as you want. The volume is created apart so that `docker compose down -v` cannot delete it.
 
-```
-docker volume create allvisor-data
-```
-
-**3. Write the database file**, `config/database.yaml`:
-
-```
-cp database.example.yaml config/database.yaml
-```
-
-| You want | What to write |
+| You want | What to do before `./start.sh` |
 |---|---|
-| Your own PostgreSQL 12 or later | Its address, database and user in `config/database.yaml`, and the password in `secrets/database_password`. It must have an empty database that belongs to that user, and `ssl` on. [Without `ssl`](postgresql-and-copies.md#without-ssl), add the line `sslmode: disable` |
-| A PostgreSQL that comes with it | See [below](#a-postgresql-that-comes-with-it) |
-| No PostgreSQL, a single copy | Only the line `type: sqlite`. Leave `secrets/database_password` empty, but it must exist |
+| No PostgreSQL | Nothing |
+| Your own PostgreSQL 12 or later | `cp database.example.yaml config/database.yaml`, write its address, database and user there, and the password in `secrets/database_password`. It must be an empty database that belongs to that user, with `ssl` on. [Without `ssl`](postgresql-and-copies.md#without-ssl), add the line `sslmode: disable` |
+| A PostgreSQL that comes with it | Nothing: use `./start.sh --postgres` the first time |
 
-For `sqlite`: `touch secrets/database_password`. To write a password without leaving it in the history of the terminal:
+To write a password without leaving it in the history of the terminal: `read -rs P && printf '%s' "$P" > secrets/database_password; unset P`
 
-```
-read -rs P && printf '%s' "$P" > secrets/database_password; unset P
-chmod 644 config/database.yaml secrets/database_password
-```
+The container runs as a user of its own, number 10001, and has to be able to read those files. `start.sh` makes them readable and closes the folder to other users.
 
-The container runs as a user of its own, number 10001, and has to be able to read those files. That is why they are readable, and what protects them is the folder above, closed with `chmod 700`.
+On Windows, or to do it by hand: copy `env.example` to `.env`, create an empty `secrets/database_password`, and run `docker volume create allvisor-data` and `docker compose up -d`. The code is in `docker compose logs allvisor`.
 
-**4. Start it** and open the link it shows, to create your account:
-
-```
-docker compose up -d
-docker compose logs allvisor
-```
-
-It answers only on that same computer, at `https://localhost:8701`. The browser warns about the certificate the first time. To avoid it, add this authority, valid only for `localhost`, to the trusted ones: `docker compose cp allvisor:/data/tls/ca.pem allvisor-ca.pem`.
-
-**5. Keep a copy of the key in another place:**
-
-```
-docker compose cp allvisor:/data/master-key .
-```
-
-It decrypts the saved credentials of your servers. It is not in PostgreSQL. If the volume and this copy are lost, those credentials cannot be recovered. Do not keep it next to the backups of the database.
+The rest of this page uses Compose. With `docker run`, use `docker exec allvisor` instead of `docker compose exec allvisor`.
 
 ## The database file
 
-AllVisor reads `config/database.yaml` when it starts. The folder is mounted read-only, so it cannot change it, and the panel does not let anybody choose another database. To change something, edit the file and run `docker compose restart allvisor`.
+It is optional. If `config/database.yaml` exists, AllVisor reads it when it starts and it is the one that rules. The folder is mounted read-only, so it cannot change it, and the panel does not let anybody choose another database. To change something, edit the file and run `docker compose restart allvisor`.
 
-If the file is wrong, or points to a different or empty database, AllVisor does not start, changes nothing and says why in `docker compose logs allvisor`. All the settings: [Set the database from a file](postgresql-and-copies.md#set-the-database-from-a-file).
+If the file is wrong, disappears after having used PostgreSQL, or points to a different or empty database, AllVisor does not start, changes nothing and says why in `docker compose logs allvisor`. All the settings: [Set the database from a file](postgresql-and-copies.md#set-the-database-from-a-file).
 
 If PostgreSQL runs on the same computer as Docker, its address is `host.docker.internal`. `localhost` would be the container itself.
 
@@ -69,43 +63,38 @@ If PostgreSQL runs on the same computer as Docker, its address is `host.docker.i
 
 It is a single server, encrypted, that only AllVisor can reach. If you need it to survive a failure, use your own.
 
-```
-docker volume create allvisor-postgres
-openssl rand -base64 24 > secrets/database_password
-chmod 644 secrets/database_password
-```
+`./start.sh --postgres` creates its volume and a random password, writes `config/database.yaml` and adds this line to `.env`: `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` (on Windows, with `;` instead of `:`). If you already have a `config/database.yaml`, it changes nothing.
 
-In `.env`: `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` (on Windows, with `;` instead of `:`)
-
-In `config/database.yaml`:
-
-```yaml
-type: postgresql
-host: postgres
-database: allvisor
-user: allvisor
-password_file: /run/secrets/database_password
-ca_file: /certificate/server.crt
-```
+If you started without PostgreSQL and already have an account, see [how to move the data](#bring-an-installation-you-already-have).
 
 The password of the file is set only the first time. To change it later, change it in PostgreSQL too.
 
 Backup: `docker compose exec postgres pg_dump -U allvisor -Fc allvisor > allvisor.dump`.
 
-## Open it to your network
+## Your name and your certificate
 
-Put your certificate with its intermediates and its key, in PEM and without a password, in `config/tls.crt` and `config/tls.key`, readable like the others. In `.env`:
+AllVisor answers at the IP addresses of the server and at the name with which the first account was created. Passkeys do not work on an IP address, because browsers do not allow it: there the second factor is an app of codes.
+
+**To use a name, or to have passkeys,** write in `.env` exactly what people type in the browser. AllVisor makes a certificate for it, and answers only there:
+
+```
+ALLVISOR_ORIGIN=https://allvisor.example.com:8701
+```
+
+The browser still warns until the computers trust its authority, which is valid only for that name: `docker compose cp allvisor:/data/tls/ca.pem allvisor-ca.pem`.
+
+**With your own certificate** there is no warning. Put your certificate with its intermediates and its key, in PEM and without a password, in `config/tls.crt` and `config/tls.key`, readable like the others. In `.env`:
 
 ```
 ALLVISOR_ORIGIN=https://allvisor.example.com
-ALLVISOR_PUBLISH=0.0.0.0:443
+ALLVISOR_PUBLISH=443
 ALLVISOR_CERT=/etc/allvisor/tls.crt
 ALLVISOR_TLS_KEY=/etc/allvisor/tls.key
 ```
 
-`ALLVISOR_ORIGIN` is exactly what people type in the browser. Then `docker compose up -d`. After renewing the certificate, `docker compose restart allvisor`. Ports published by Docker usually skip the firewall of the computer (`ufw`, `firewalld`): limit who can reach it somewhere else.
+Then `docker compose up -d`. After renewing the certificate, `docker compose restart allvisor`. With `docker run`, the same settings go as `-e ALLVISOR_ORIGIN=...`.
 
-Passkeys belong to the name of the site: those registered on `localhost` do not work on another name.
+Passkeys belong to the name of the site: those registered on one name do not work on another.
 
 ## Stop, update and migrations
 
@@ -131,6 +120,8 @@ To update, read the release notes, write the new version in `.env` (`ALLVISOR_IM
 docker compose pull && docker compose up -d
 ```
 
+With `docker run`: `docker pull siemcompliance/allvisor`, `docker stop allvisor`, `docker rm allvisor` and the same `docker run` as the first time. The data stays in the volume.
+
 ## Several copies
 
 One on each computer, each with its own volume, all with your PostgreSQL. The explanation of how they share the work, and the balancer, is in [PostgreSQL and several copies](postgresql-and-copies.md#several-copies).
@@ -139,7 +130,6 @@ One on each computer, each with its own volume, all with your PostgreSQL. The ex
 
    ```
    ALLVISOR_ORIGIN=https://allvisor.example.com
-   ALLVISOR_PUBLISH=0.0.0.0:8701
    ALLVISOR_PROXIES=192.0.2.10
    ALLVISOR_NAME=allvisor-1.example.com
    ```
@@ -161,7 +151,7 @@ If the balancer runs on the same computer as the container, AllVisor sees it com
 
 Your accounts, servers, clusters and log go with it. **Close the old panel first** and do not open it again: two panels must not watch the same servers.
 
-1. Do steps 1 to 3 of the installation. In `config/database.yaml`, write the database the installation uses **today**: `type: sqlite`, or its PostgreSQL if you had already moved it.
+1. Download the files as in [Install with Compose](#install-with-compose), but do not start it yet. Run `docker volume create allvisor-data`. In `config/database.yaml`, write the database the installation uses **today**: `type: sqlite`, or its PostgreSQL if you had already moved it.
 2. Copy the data folder to the volume, on the computer where it is:
 
    ```
@@ -171,7 +161,7 @@ Your accounts, servers, clusters and log go with it. **Close the old panel first
 
    To take it to another computer, first pack the folder there and unpack it on the server. It has the key: send it by a safe route and delete it afterwards.
 3. If you had an `allvisor.env`, its settings go in `.env` now, with the paths of the container.
-4. `docker compose up -d`, and check that everything is there. Keep the old folder until then.
+4. `./start.sh`, and check that everything is there. Keep the old folder until then.
 
 **From SQLite to PostgreSQL**, once it works: stop it, write PostgreSQL in the YAML file, and move the data. It is copied, read back and compared row by row, and the original is kept.
 

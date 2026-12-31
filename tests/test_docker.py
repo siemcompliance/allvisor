@@ -279,5 +279,113 @@ def test_what_is_inside():
     for x in (".git", "tests", ".env", "database.yaml", "master-key", "database_password", "deploy"):
         assert not [l for l in r.splitlines() if l.rsplit("/", 1)[-1] == x], x
     assert "/run/secrets" not in docker("history", "--no-trunc", "--format", "{{.CreatedBy}}", IMAGE).replace("/run/secrets/ca", "")
-    r = docker("run", "--rm", IMAGE, rc=1)      # nobody mounted the file
-    assert "does not exist" in r, r
+
+
+def code_of(log):
+    return log.split("Setup code:")[1].split()[0]
+
+
+def test_one_command_and_nothing_else():
+    """docker run, open https://IP:PORT and create the account. Recreating the container loses nothing."""
+    n = "avt" + secrets.token_hex(3)
+    try:
+        run = ["run", "-d", "--name", n, "-p", "8701", "-v", f"{n}:/data", IMAGE]
+        docker(*run)
+
+        def person(host):
+            port = docker("port", n, "8701").split()[0].rsplit(":", 1)[1]
+            x = httpx.Client(base_url=f"https://127.0.0.1:{port}/api/", headers={"X-Panel": "1", "Host": f"{host}:{port}", "Origin": f"https://{host}:{port}"}, verify=False, timeout=60, trust_env=False)
+            for _ in range(60):
+                try:
+                    return x if x.get("health").status_code == 200 else time.sleep(.5) or x
+                except httpx.HTTPError:
+                    time.sleep(.5)
+        x = person("192.0.2.7")
+        log = docker("logs", n)
+        assert "https://IP-OF-THIS-SERVER:8701" in log and "WARNING" not in log, log
+        me = dict(name="boss", password=cf.PASSWORD)
+        assert x.post("initial", json=dict(me, initial="aaaaa-bbbbb-ccccc-ddddd")).status_code == 403
+        assert person("panel.test").get("state").status_code == 200      # there is nobody yet: the first person chooses the address
+        assert x.post("initial", json=dict(me, initial=code_of(log)), headers={"Origin": "https://evil.test"}).status_code == 403
+        assert x.post("initial", json=dict(me, initial=code_of(log))).status_code == 200
+        r = x.get("state")
+        assert r.json()["stage"] == "enroll" and "strict-transport-security" not in r.headers
+        key = docker("exec", n, "sha256sum", "/data/master-key")
+        docker("rm", "-f", n)
+        docker(*run)
+        y = person("192.0.2.8")      # the address of the server may change
+        assert y.get("state").json()["configured"] and docker("exec", n, "sha256sum", "/data/master-key") == key and "Setup code" not in docker("logs", n)
+        assert y.post("enter", json=me).status_code == 200 and person("localhost").get("state").status_code == 200
+        r = person("panel.test").get("state")
+        assert r.status_code == 421 and "IP address" in r.json()["error"]
+        # PostgreSQL said by a file that disappears: an empty panel is not opened
+        docker("exec", n, "sh", "-c", """echo '{"type": "postgresql", "where": "db", "installation": "x"}' > /data/database-in-use.json""")
+        docker("restart", n)
+        time.sleep(4)
+        assert "Put /etc/allvisor/database.yaml back" in docker("logs", n)
+    finally:
+        docker("rm", "-f", n, rc=None)
+        docker("volume", "rm", n, rc=None)
+    r = docker("run", "-d", IMAGE).strip()
+    time.sleep(5)
+    assert "no volume with a name" in docker("logs", r)
+    docker("rm", "-f", "-v", r)
+
+
+def test_the_name_of_the_first_person_and_the_certificate_of_an_address():
+    n = "avt" + secrets.token_hex(3)
+    try:
+        docker("run", "-d", "--name", n, "-p", "127.0.0.1::8701", IMAGE)
+        time.sleep(5)
+        port = docker("port", n, "8701").split()[0].rsplit(":", 1)[1]
+        x = lambda host: httpx.Client(base_url=f"https://127.0.0.1:{port}/api/", headers={"X-Panel": "1", "Host": f"{host}:{port}"}, verify=False, trust_env=False)
+        assert x("panel.test").post("initial", json=dict(name="boss", password=cf.PASSWORD, initial=code_of(docker("logs", n)))).status_code == 200
+        assert [x(h).get("state").status_code for h in ("panel.test", "192.0.2.7", "other.test", "192.0.2.7.other.test")] == [200, 200, 421, 421]
+        docker("rm", "-f", "-v", n)
+        for name, other in (("192.0.2.7", "192.0.2.8"), ("panel.test", "other.test")):
+            docker("run", "-d", "--name", n, "-p", "127.0.0.1::8701", "-e", f"ALLVISOR_ORIGIN=https://{name}", IMAGE)
+            time.sleep(5)
+            port = int(docker("port", n, "8701").split()[0].rsplit(":", 1)[1])
+            c = ssl.create_default_context(cadata=docker("exec", n, "cat", "/data/tls/ca.pem"))
+            for h, good in ((name, True), (other, False)):
+                try:
+                    c.wrap_socket(socket.create_connection(("127.0.0.1", port)), server_hostname=h).close()
+                    assert good
+                except ssl.SSLCertVerificationError:
+                    assert not good
+            assert x(name).get("state").status_code == 421      # with the port, which is not what was said
+            docker("rm", "-f", "-v", n)
+    finally:
+        docker("rm", "-f", "-v", n, rc=None)
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+def test_start_sh(postgres):
+    """The folder as it is downloaded, and one command. What is there is never changed."""
+    i, d = "avt" + secrets.token_hex(3), tempfile.mkdtemp(prefix="docker-", dir="/tmp")
+    env = dict(os.environ, COMPOSE_PROJECT_NAME=i, ALLVISOR_IMAGE=IMAGE, ALLVISOR_VOLUME=i + "-data", ALLVISOR_POSTGRES_VOLUME=i + "-pg", ALLVISOR_PUBLISH="127.0.0.1:0")
+
+    def start(*a):
+        r = subprocess.run([d + "/start.sh", *a], text=True, capture_output=True, env=env, cwd="/")
+        assert r.returncode == 0, r.stdout + r.stderr
+        return r.stdout
+
+    def files():
+        return {f: open(f"{d}/{f}").read() for f in (".env", "secrets/database_password", *(["config/database.yaml"] if postgres else []))}
+    try:
+        shutil.copytree(cf.ROOT_DIR + "/deploy/docker", d, dirs_exist_ok=True)
+        r = start(*(["--postgres"] if postgres else []))
+        assert "Setup code" in r, r
+        with open(d + "/.env", "a") as h:
+            h.write("# mine\n")
+        before = files()
+        code = code_of(r)
+        docker("compose", "down", "-v", cwd=d, env=env)
+        assert code_of(start(*(["--postgres"] if postgres else []))) == code and code_of(start()) == code
+        assert files() == before and os.path.exists(d + "/config/database.yaml") == postgres
+        r = docker("compose", "exec", "-T", "allvisor", "python", "-m", "app", "database", cwd=d, env=env)
+        assert ("PostgreSQL at postgres" if postgres else "SQLite") in r, r
+    finally:
+        docker("compose", "down", "-v", cwd=d, env=env, rc=None)
+        docker("volume", "rm", "-f", i + "-data", i + "-pg", rc=None)
+        shutil.rmtree(d)

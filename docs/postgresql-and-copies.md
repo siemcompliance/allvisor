@@ -45,7 +45,7 @@ To turn on `ssl` later in PostgreSQL does not affect the applications that conne
 
 ### Set the database from a file
 
-If you prefer that nobody changes the database from the panel, write it in a YAML file and give its path in `ALLVISOR_DATABASE_FILE`, as a variable or in `allvisor.env`. With Docker it is always done like this.
+If you prefer that nobody changes the database from the panel, write it in a YAML file and give its path in `ALLVISOR_DATABASE_FILE`, as a variable or in `allvisor.env`. With Docker, it is enough to put it in `config/database.yaml`.
 
 ```yaml
 type: postgresql

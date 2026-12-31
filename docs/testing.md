@@ -6,7 +6,7 @@ Almost everything that changes a server has been tested only against simulated s
 |---|---|
 | Accounts, roles, passkeys, code apps, recovery codes, activity log | Tested |
 | Moving the data to PostgreSQL and back | Tested with PostgreSQL 16 |
-| Docker | The image really starts, is recreated in the middle of a migration, loses its data and recovers it, with SQLite and PostgreSQL 17, on x86-64. On ARM only the start has been tested, emulated |
+| Docker | The image really starts, is recreated in the middle of a migration, loses its data and recovers it, with SQLite and PostgreSQL 17, on x86-64. The first start with one command, by IP address, too. On ARM only the start has been tested, emulated |
 | Two copies at once behind a balancer | Tested with Apache 2.4, HAProxy and nginx, stopping and freezing copies in the middle of changes, migrations and restarts of VMs. Servers are simulated |
 | LDAP and Active Directory | Tested with OpenLDAP. Active Directory not verified |
 | Reading a Proxmox VE 9 | Used on a real one |

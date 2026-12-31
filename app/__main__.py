@@ -83,9 +83,15 @@ def main():
     if m.configured():
         m.INITIAL_CODE.unlink(missing_ok=True)      # another copy may have used it
     else:
-        url += "#setup=" + m.initial_code()
-        print("\nFirst run. Create your administrator account here:")
+        code = m.initial_code()
+        url += "#setup=" + code
+        if config.ANY:
+            print(f"\nFirst run. Open https://IP-OF-THIS-SERVER:{config.PORT} in a browser and create your administrator account.\nThe browser warns because the certificate is made by {config.APP_NAME} itself: go on.\n\n  Setup code: {code}\n\nOr, on this same computer:")
+        else:
+            print("\nFirst run. Create your administrator account here:")
     print(f"\n  {url}\n\nData in {config.DATA_DIR}. {'' if config.CONTAINER else 'To stop the panel, press Ctrl+C.'}\n", flush=True)
+    if config.CONTAINER and system.throwaway(config.DATA_DIR):
+        print(f"WARNING: {config.DATA_DIR} has no volume with a name. If this container is deleted, the accounts and the saved credentials go with it. Create it again with -v allvisor-data:{config.DATA_DIR}\n", flush=True)
     if config.PROXIES and not config.CERT:
         print(f"The balancer must trust {tls.BALANCER_CA} to talk to this copy.\n", flush=True)
     if system.terminal(sys.stdout):

@@ -100,7 +100,8 @@ const confirmDialog = (title, text, yes, danger) => new Promise(ok => {
 // ---------- fingerprint (WebAuthn) ----------
 const aB = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 const toB = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const hasPasskey = () => !!(window.PublicKeyCredential && window.isSecureContext);
+const byIP = /^[\d.]+$|^\[/.test(location.hostname);      // passkeys belong to a name: browsers do not accept them for an IP address
+const hasPasskey = () => !!(window.PublicKeyCredential && window.isSecureContext && !byIP);
 function translate(e) {
   if (e.name === 'NotAllowedError') return Error('It was cancelled or timed out. Try again.');
   if (e.name === 'InvalidStateError') return Error('This device is already registered in your account.');
@@ -160,14 +161,14 @@ function authScreen(title, ...c) {
 }
 function initialScreen() {
   const m = location.hash.match(/^#setup=(.+)$/);
-  if (!m) return authScreen('The setup link is missing', h('p', {}, 'To create the first administrator, open the link shown in the window where you started the panel.'));
   authScreen('Create your administrator account', h('p.muted', {}, 'It is a local account. It works even if the LDAP directory is not configured or does not respond.'),
-    makeForm([field('User', 'name', { required: true, autocomplete: 'username' }),
+    makeForm([!m && field('Setup code', 'initial', { required: true, autocomplete: 'off', spellcheck: false, placeholder: 'xxxxx-xxxxx-xxxxx-xxxxx' }, me.container ? 'It proves that the server is yours. On the server: docker logs allvisor. With Compose, in its folder: docker compose logs allvisor' : 'It is shown in the window where you started the panel.'),
+      field('User', 'name', { required: true, autocomplete: 'username' }),
       field('Password', 'password', { type: 'password', required: true, minLength: 12, autocomplete: 'new-password' }, 'At least 12 characters.'),
       field('Repeat the password', 'password2', { type: 'password', required: true, autocomplete: 'new-password' })], 'Create account',
     async d => {
       if (d.password !== d.password2) throw Error('The two passwords do not match.');
-      await api('initial', { initial: m[1], name: d.name, password: d.password });
+      await api('initial', { initial: m ? m[1] : d.initial.trim().toLowerCase(), name: d.name, password: d.password });
       history.replaceState(null, '', '/'); start_up();
     }));
 }
@@ -189,9 +190,10 @@ function secondFactorScreen() {
 }
 function enrollScreen() {
   authScreen('Protect your account', h('p', {}, 'A second factor is required to sign in. Choose one; you can add more later.'),
-    button('Use this device\'s fingerprint', 'p', () => addPasskey(start_up), { disabled: !hasPasskey() }),
-    h('p.muted.small', {}, 'Touch ID on a Mac, Windows Hello on Windows. The fingerprint does not leave the device: the panel only stores a public key.'),
-    button('Use a code app on your phone', '', () => addTotp(start_up)),
+    !byIP && [button('Use this device\'s fingerprint', 'p', () => addPasskey(start_up), { disabled: !hasPasskey() }),
+      h('p.muted.small', {}, 'Touch ID on a Mac, Windows Hello on Windows. The fingerprint does not leave the device: the panel only stores a public key.')],
+    button('Use a code app on your phone', byIP ? 'p' : '', () => addTotp(start_up)),
+    byIP && h('p.muted.small', {}, 'Fingerprints and passkeys only work when the panel is opened by a name, not by an IP address.'),
     h('.row', {}, h('button.link', { type: 'button', onclick: sign_out }, 'Cancel')));
 }
 async function sign_out() { await api('sign_out', {}); me = {}; location.hash = ''; start_up(); }

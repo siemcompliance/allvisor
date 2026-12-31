@@ -81,19 +81,16 @@ You can try all of this without any server: after creating your account, choose 
 
 ### With Docker
 
-You need Docker Engine 24 or later with Compose.
+There is nothing to prepare:
 
 ```sh
-git clone --depth 1 https://github.com/siemcompliance/allvisor.git
-cp -r allvisor/deploy/docker ~/allvisor-docker && cd ~/allvisor-docker
-chmod 700 . && cp env.example .env
-echo "type: sqlite" > config/database.yaml && touch secrets/database_password
-chmod 644 config/database.yaml secrets/database_password
-docker volume create allvisor-data
-docker compose up -d --wait && docker compose logs allvisor
+docker run -d --name allvisor --restart unless-stopped --stop-timeout 86400 -p 8701:8701 -v allvisor-data:/data siemcompliance/allvisor
+docker logs allvisor
 ```
 
-Open the link it shows. To use PostgreSQL, open it to your network or update it, see [AllVisor with Docker](docs/docker.md).
+Open `https://IP-OF-THE-SERVER:8701` and create your account with the setup code that the second command shows. The browser warns because AllVisor makes its own certificate.
+
+To use Compose, PostgreSQL or your own certificate, and to update it, see [AllVisor with Docker](docs/docker.md).
 
 ### Without Docker
 
