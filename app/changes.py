@@ -10,7 +10,7 @@ from contextlib import contextmanager
 
 from fastapi import APIRouter, Body, Depends, Request
 
-from . import console, copies, db, esxi_config, esxi_vm, gateway, install, prepare, pve_config, pve_vm, ssh, jobs
+from . import console, copies, db, esxi_config, esxi_vm, gateway, install, platforms, prepare, pve_config, pve_vm, ssh, jobs
 from .auth import LEVEL, error, ip, role
 from .datacenters import ha_is_off
 from .db import audit, database, leave, pick_up, secret_value
@@ -21,8 +21,8 @@ SECRETS = ("chap_password", "guest_password")
 _running = set()      # the ones this copy is applying
 CUTTING = {"vmk_edit", "vmk_delete", "portgroup_edit", "ds_remove", "iscsi_remove", "nic_edit", "switch_edit"}
 DAILY = {"vm_power_on", "vm_shutdown", "vm_reboot", "vm_suspend", "snap_create"}     # done by an operator, without repeating the second factor
-OPERATOR = DAILY | {"vm_power_off", "vm_reset"}
-REREAD = {"switch_delete", "portgroup_delete", "ds_remove", "vm_create", "vm_install", "vm_delete"}     # these depend on which VMs exist, powered off ones included
+OPERATOR = DAILY | {"vm_power_off", "vm_reset", "vm_migrate"}
+REREAD = {"switch_delete", "portgroup_delete", "ds_remove", "vm_create", "vm_install", "vm_delete", "net_delete"}     # these depend on which VMs exist, powered off ones included
 
 FROM_GATEWAY = {"vm_delete", "vm_unregister", "vm_edit", "disk_remove", "disk_add", "cd_set", "nic_remove", "nic_add", "nic_network", "snap_revert"}
 
@@ -40,7 +40,7 @@ def _halfway(c, live, homes):
         if x and r["first_start"]:       # the VM is starting for the first time: whoever is left waits for it and removes its CD
             c.execute("UPDATE changes SET node=? WHERE id=?", (copies.me.id, r["id"]))
             _running.add(r["id"])
-            t = secret_value(c, f"connection:{x['id']}") if x["type"] == "proxmox" else None
+            t = secret_value(c, f"connection:{x['id']}") if x["type"] != "esxi" else None
             threading.Thread(target=_execute, args=(r["id"], dict(x, inv=json.loads(x["inventory"] or "{}")), t, p, {}, r["user"], who), daemon=True).start()
             continue
         if db.shared() and x and x["type"] == "esxi" and not x["demo"] and not p.get("install"):
@@ -62,7 +62,7 @@ def _connection(cid):
         x = c.execute("SELECT * FROM connections WHERE id=?", (cid,)).fetchone()
         if not x:
             raise error(404, "That connection no longer exists.")
-        t = secret_value(c, f"connection:{cid}") if x["type"] == "proxmox" else None
+        t = secret_value(c, f"connection:{cid}") if x["type"] != "esxi" else None
         s3 = gateway.on_host(c, cid)
     return dict(x, inv=json.loads(x["inventory"] or "{}"), s3=set(s3)), t
 
@@ -77,8 +77,12 @@ def _attempt(f):
 
 
 def _plan_op(x, token, op, d):
-    esxi = x["type"] == "esxi"
-    if op in install.OPS:
+    esxi, other = x["type"] == "esxi", platforms.of(x["type"])
+    if other:
+        if op not in other.OPS:
+            raise error(400, f"That operation is not available on {other.NAME} yet.")
+        plan = lambda: platforms.plan_op(x, token, op, d)
+    elif op in install.OPS:
         plan = lambda: install.plan_op(x, token, d)
     elif op in (esxi_vm if esxi else pve_vm).OPS:
         plan = (lambda: esxi_vm.plan_op(x, op, d)) if esxi else (lambda: pve_vm.plan_op(x, token, op, d))
@@ -131,9 +135,22 @@ def _view(r, password=False):
                 erases=p["erases"], confirm=p["confirm"], state=r["state"], step=r["step"], user=r["user"], created=r["created"], finish=r["finish"], output=r["output"], demo=r["demo"], no_undo=p.get("no_undo", False), doing=r["doing"] or "", password=bool(password))
 
 
+@router.get("/connections/{cid}/networks")
+def networks(cid: int, s=Depends(role("viewer"))):
+    x, t = _connection(cid)
+    return _attempt(lambda: platforms.networks(x, t))
+
+
+@router.get("/connections/{cid}/vm-places")
+def vm_places(cid: int, path: str, s=Depends(role("operator"))):
+    x, t = _connection(cid)
+    return _attempt(lambda: platforms.where(x, t, path))
+
+
 @router.get("/connections/{cid}/config")
 def config(cid: int, s=Depends(role("viewer"))):
     x, t = _connection(cid)
+    _attempt(lambda: platforms.not_yet(x, "Managing networks and storage"))
     return _attempt(lambda: esxi_config.read(x) if x["type"] == "esxi" else pve_config.read(x, t))
 
 
@@ -153,7 +170,7 @@ def _can(s, op):
 @router.get("/connections/{cid}/vm")
 def view_vm(cid: int, path: str, s=Depends(role("viewer"))):
     x, t = _connection(cid)
-    return _attempt(lambda: esxi_vm.view(x, path) if x["type"] == "esxi" else pve_vm.view(x, t, path))
+    return _attempt(lambda: esxi_vm.view(x, path) if x["type"] == "esxi" else pve_vm.view(x, t, path) if x["type"] == "proxmox" else platforms.view(x, t, path))
 
 
 @router.get("/connections/{cid}/vm-options")
@@ -161,6 +178,8 @@ def vm_options(cid: int, node: str = "", s=Depends(role("admin"))):
     x, t = _connection(cid)
     if not x["inv"]:
         raise error(400, "This server has not been read yet. Press \"Refresh\".")
+    if platforms.of(x["type"]):
+        return dict(_attempt(lambda: platforms.options(x, t, node)), ready=[])
     return dict(_attempt(lambda: esxi_vm.options(x) if x["type"] == "esxi" else pve_vm.options(x, t, node)), ready=install.options())
 
 
@@ -314,6 +333,8 @@ def _execute(i, x, token, p, password, user, follow=None, mark=None, data=None):
         with copies.working(mark):
             if p.get("install"):
                 state, text = install.run(i, x, token, p, data, password.get("guest_password", ""), progress, say, bool(follow))
+            elif platforms.of(x["type"]):
+                state, text = platforms.execute(x, token, p["steps"], progress, p.get("limit", 900))
             elif x["type"] != "esxi":
                 state, text = pve_config.execute(x, token, p["steps"], progress, p.get("limit", 900))
             else:
@@ -328,7 +349,8 @@ def _execute(i, x, token, p, password, user, follow=None, mark=None, data=None):
     for v in password.values():
         text = text.replace(v, "••••")
     try:
-        jobs.refresh(x["id"])
+        for k in {x["id"], *(q["perform"]["server"] for q in p["steps"] if isinstance(q["perform"], dict) and "place" in q["perform"] and q["perform"].get("server"))}:       # and the one where a VM has gone
+            jobs.refresh(k)
     finally:
         def put(c):
             if not c.execute("UPDATE changes SET state=?, finish=?, output=?, doing='' WHERE id=? AND node=? AND state IN ('applying','uncertain')", (state, time.time(), text[-4000:], i, mark)).rowcount:

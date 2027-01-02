@@ -92,7 +92,7 @@ def configure(i: int, req: Request, d: dict = Body(), s=Depends(role("admin", Tr
             missing = [r["text"] for r in _requirements(hosts, ha.commons(hosts), {}) if not r["ok"] and (mode == "auto" or not r["auto"])] \
                 if hosts else ["The cluster is empty."]
             if any(x["type"] != "esxi" for x in hosts):
-                missing = ["Proxmox clusters have their own high availability: enable it in Proxmox."]
+                missing = ["Proxmox clusters have their own high availability: enable it in Proxmox." if any(x["type"] == "proxmox" for x in hosts) else "The panel only offers high availability between ESXi hosts for now."]
             if missing:
                 raise error(409, ("Missing for automatic mode: " if mode == "auto" else "It cannot be enabled yet. ") + " ".join(missing))
         elif c.execute("SELECT 1 FROM incidents WHERE cluster_id=? AND state IN ('isolating','starting')", (i,)).fetchone():

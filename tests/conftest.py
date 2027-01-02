@@ -3,6 +3,7 @@
 With ALLVISOR_TEST_PG, a JSON with host, port, user, password and ca (path of the PEM), every panel of the tests keeps its data in a
 new database of that PostgreSQL. The user must be able to create databases.
 """
+import atexit
 import json
 import os
 import shutil
@@ -21,6 +22,8 @@ import pytest
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PASSWORD = "horse-correct-9"
+os.environ["ALLVISOR_DATA"] = tempfile.mkdtemp(prefix="allvisor-tests-")       # for the tests that use the program without starting a panel: never the data of whoever runs them
+atexit.register(shutil.rmtree, os.environ["ALLVISOR_DATA"], True)
 if os.name == "nt":      # the simulated servers need a Unix shell
     os.environ["PYTHONUTF8"] = "1"      # like start.cmd: without it the program starts another one, which would survive the first
     collect_ignore_glob = [f for f in os.listdir(os.path.dirname(__file__)) if f.startswith("test_") and f not in ("test_panel.py", "test_passkey.py", "test_tls.py", "test_upgrade.py")]

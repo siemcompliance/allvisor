@@ -52,6 +52,8 @@ function bmc_box(x) {
 }
 
 export async function haPage(x) {
+  const other = x.hosts.find(y => y.o.ops)?.o.platform;
+  if (other) return h('.sheet.stack', {}, h('h2', {}, 'High availability is not available here yet'), h('p', {}, `For now the panel only offers it between ESXi hosts, and this cluster has ${other}. If that platform has its own, keep using it.`));
   if (x.hosts.some(y => y.o.type === 'proxmox')) return h('.sheet.stack', {}, h('h2', {}, 'Proxmox already has its own high availability'), h('p', {}, 'It is better to use its own than to duplicate it: enable it in Proxmox, under Datacenter > HA. It needs at least three votes in the cluster. The panel shows on each VM whether it is protected.'));
   const k = x.o.id, box = h('.stack'), v = currentView(), ad = can('admin'); let before = '';
   const draw = d => {

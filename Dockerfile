@@ -37,7 +37,7 @@ STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 CMD ["python", "-m", "app.health"]
 ENTRYPOINT ["tini", "--", "python", "-m", "app"]
 LABEL org.opencontainers.image.title="AllVisor" \
-      org.opencontainers.image.description="One panel for ESXi and Proxmox" \
+      org.opencontainers.image.description="One panel for ESXi, vCenter, Proxmox, Hyper-V, XCP-ng, KVM, Nutanix, oVirt and KubeVirt" \
       org.opencontainers.image.vendor="NUTRADELIS S.L." \
       org.opencontainers.image.version="1.3.1" \
       org.opencontainers.image.licenses="LicenseRef-AllVisor"

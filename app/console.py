@@ -13,7 +13,7 @@ from urllib.parse import quote, urlencode
 import websockets
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from . import auth, config, db, esxi_vm, pve_vm
+from . import auth, config, db, esxi_vm, platforms, pve_vm
 from .auth import LEVEL
 from .proxmox import _open
 from .ssh import ConnectionFailure
@@ -46,6 +46,7 @@ def _host(d):
 
 
 def prepare(conn, token, path, s):
+    platforms.not_yet(conn, "The screen of a VM")
     r = dict(user=s["user_id"])
     out_path = dict(password="", web="")
     if conn["demo"]:
