@@ -114,19 +114,19 @@ The browser opens at `https://localhost:8701`. More in [Install](docs/install.md
 | Move a running VM | ✅ between ESXi hosts | Not from AllVisor |
 | High availability | ✅ | Use Proxmox's own |
 
-And on these, everything except the screen of the VMs and changing the storage, which are still to come:
+And on these, from version 1.4.0, everything except the screen of the VMs and changing the storage, which are still to come. **Only KVM, KubeVirt and XCP-ng have been tried on the real thing**, in a lab:
 
-| | How it connects | Start, shut down, suspend, reset | Snapshots | Create and change VMs | Networks | Move a running VM | High availability |
-|---|---|:---:|:---:|:---:|:---:|:---:|:---:|
-| vCenter | Its API. One connection shows all its hosts | ✅ | ✅ | ✅ | ✅ standard and distributed | ✅ | ✅ of its cluster |
-| Hyper-V | WinRM over HTTPS | ✅ except in a failover cluster | ✅ | ✅ except in a failover cluster | ✅ | Not yet | Not yet |
-| XCP-ng and XenServer | Their API. One connection shows the whole pool | ✅ | ✅ | ✅ | ✅ | ✅ inside the pool | ✅ of its pool |
-| KVM (libvirt) | SSH, with the panel's key | ✅ | ✅ with qcow2 disks | ✅ | ✅ | ✅ between two servers | It has none |
-| Nutanix AHV | The v4 API of Prism Central | ✅ without suspend | ✅ | ✅ | ✅ | ✅ inside its cluster | Its cluster does it by itself |
-| oVirt, OLVM and Red Hat Virtualization | The API of the engine | ✅ | ✅ | ✅ | ✅ with a VLAN | ✅ inside its cluster | ✅ of the engine |
-| KubeVirt, OpenShift Virtualization and Harvester | The Kubernetes API, with a limited account | ✅ | ✅ if the storage can | ✅ | ✅ with Multus | ✅ if its volumes are shared | Its cluster does it by itself |
+| | Tested with | How it connects | Start, shut down, suspend, reset | Snapshots | Create and change VMs | Networks | Move a running VM | High availability |
+|---|---|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| vCenter | 🧪 Simulator only | Its API. One connection shows all its hosts | ✅ | ✅ | ✅ | ✅ standard and distributed | ✅ | ✅ of its cluster |
+| Hyper-V | 🧪 Simulator only | WinRM over HTTPS | ✅ except in a failover cluster | ✅ | ✅ except in a failover cluster | ✅ | Not yet | Not yet |
+| XCP-ng and XenServer | **Real** XCP-ng 8.3, one server. 🧪 Running VMs, moving them, high availability and XenServer | Their API. One connection shows the whole pool | ✅ | ✅ | ✅ | ✅ | ✅ inside the pool | ✅ of its pool |
+| KVM (libvirt) | **Real** libvirt 10 and 12 | SSH, with the panel's key | ✅ | ✅ with qcow2 disks | ✅ | ✅ | ✅ between two servers | It has none |
+| Nutanix AHV | 🧪 Simulator only | The v4 API of Prism Central | ✅ without suspend | ✅ | ✅ | ✅ | ✅ inside its cluster | Its cluster does it by itself |
+| oVirt, OLVM and Red Hat Virtualization | 🧪 Simulator only | The API of the engine | ✅ | ✅ | ✅ | ✅ with a VLAN | ✅ inside its cluster | ✅ of the engine |
+| KubeVirt, OpenShift Virtualization and Harvester | **Real** KubeVirt 1.6. 🧪 Networks, moving VMs, OpenShift and Harvester | The Kubernetes API, with a limited account | ✅ | ✅ if the storage can | ✅ | ✅ with Multus | ✅ if its volumes are shared | Its cluster does it by itself |
 
-A tick means that the function exists, not that it has been tested on real servers. Free editions of ESXi keep the limits set by their maker.
+🧪 means only against a simulated server: start with something you can afford to lose. A tick means that the function exists, not that it has been tested on real servers. Free editions of ESXi keep the limits set by their maker.
 
 ## Project status
 
